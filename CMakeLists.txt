@@ -55,6 +55,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(SHANNON_BUILD_TESTS    "Build GoogleTest unit tests"     ON)
 option(SHANNON_BUILD_PYTHON   "Build pybind11 Python module"    ON)
 option(SHANNON_BUILD_AGENT    "Build shannon-agent CLI"         ON)
+option(SHANNON_BUILD_JEPA     "Build internal Shannon_JEPA module" ON)
 option(SHANNON_USE_OPENMP     "Enable OpenMP acceleration"      ON)
 option(SHANNON_USE_EIGEN      "Enable Eigen vectorization"      OFF)
 # Portable SIMD kernel (P1928 std::simd::vec when `__cpp_lib_simd`, else
@@ -252,6 +253,35 @@ if(SHANNON_BUILD_AGENT)
     install(TARGETS shannon-agent DESTINATION bin)
 endif()
 
+# ── Shannon_JEPA (internal latent predictor; not a separate project) ───────────
+if(SHANNON_BUILD_JEPA)
+    add_library(Shannon_JEPA STATIC
+        src/shannon/jepa/linear.cpp
+        src/shannon/jepa/thermo.cpp
+        src/shannon/jepa/model.cpp
+        src/shannon/jepa/ablation.cpp
+    )
+    target_link_libraries(Shannon_JEPA PUBLIC shannon_v2 shannon_core)
+    target_include_directories(Shannon_JEPA PUBLIC
+        src/
+        ${CMAKE_CURRENT_BINARY_DIR}/generated/
+    )
+    target_compile_definitions(Shannon_JEPA PUBLIC ${SHANNON_DEFS})
+    if(MSVC)
+        target_compile_options(Shannon_JEPA PRIVATE /W4)
+    else()
+        target_compile_options(Shannon_JEPA PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Werror)
+    endif()
+
+    add_executable(shannon-jepa apps/shannon-jepa/main.cpp)
+    target_link_libraries(shannon-jepa PRIVATE Shannon_JEPA)
+    target_compile_definitions(shannon-jepa PRIVATE ${SHANNON_DEFS})
+    if(NOT MSVC)
+        target_compile_options(shannon-jepa PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Werror)
+    endif()
+    install(TARGETS shannon-jepa DESTINATION bin)
+endif()
+
 # ── GoogleTest ──────────────────────────────────────────────────────────────────
 
 if(SHANNON_BUILD_TESTS)
@@ -309,9 +339,22 @@ if(SHANNON_BUILD_TESTS)
             PROPERTIES COMPILE_FLAGS "${SHANNON_SIMD_EXP_FLAGS}")
     endif()
 
+    if(SHANNON_BUILD_JEPA)
+        add_executable(shannon_jepa_tests tests/cpp/test_shannon_jepa.cpp)
+        target_link_libraries(shannon_jepa_tests PRIVATE Shannon_JEPA GTest::gtest_main)
+        target_compile_definitions(shannon_jepa_tests PRIVATE ${SHANNON_DEFS})
+        target_include_directories(shannon_jepa_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/)
+        if(NOT MSVC)
+            target_compile_options(shannon_jepa_tests PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Werror)
+        endif()
+    endif()
+
     include(GoogleTest)
     # Energy-matrix tests open data/soft_contact_256.bin relative to the repo root.
     gtest_discover_tests(shannon_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     gtest_discover_tests(shannon_v2_tests)
     gtest_discover_tests(shannon_simd_exp_tests)
+    if(SHANNON_BUILD_JEPA)
+        gtest_discover_tests(shannon_jepa_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    endif()
 endif()

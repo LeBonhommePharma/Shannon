@@ -219,6 +219,26 @@ enum class HandrailAction : uint8_t {
     CALLBACK  = 6,   // user-defined function
 };
 
+// Verdicts reported beside actions. Existing HandrailAction integers are
+// unchanged. DEAD_MODE is the quarantine event: the mode is removed from
+// the live ensemble and kept in the ledger, not redistributed in silence.
+enum class HandrailVerdict : uint8_t {
+    PASS      = 0,
+    FLAG      = 1,
+    REFUSE    = 2,
+    DEAD_MODE = 3,
+};
+
+[[nodiscard]] constexpr const char* handrail_verdict_name(HandrailVerdict verdict) noexcept {
+    switch (verdict) {
+    case HandrailVerdict::PASS: return "pass";
+    case HandrailVerdict::FLAG: return "flag";
+    case HandrailVerdict::REFUSE: return "refuse";
+    case HandrailVerdict::DEAD_MODE: return "dead_mode";
+    }
+    return "unknown";
+}
+
 struct HandrailConfig {
     HandrailAction on_first_collapse     = HandrailAction::ALERT;
     HandrailAction on_sustained_collapse = HandrailAction::KILL;

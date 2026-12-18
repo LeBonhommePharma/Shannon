@@ -6,6 +6,7 @@
 #include "energy_matrix.h"
 #include "shannon/collapse_detector.hpp"
 #include "shannon/entropy.hpp"
+#include "shannon/handrail.hpp"
 #include "shannon/jepa.hpp"
 
 #include <algorithm>
@@ -771,6 +772,77 @@ TEST(JepaLedger, AlignmentFlagsAndModeBaseline) {
     EXPECT_NEAR(matched.collapse.top_k_recall, 1.0, 1e-15);
     EXPECT_GT(matched.collapse.spearman, 0.0);
     EXPECT_FALSE(matched.poses[0].high_weight_high_error);
+}
+
+TEST(JepaLedger, DeadModeIsQuarantinedAndDoesNotReenterTheLiveEnsemble) {
+    std::vector<DeadModeInput> modes(3);
+    modes[0].pose_index = 0;
+    modes[0].boltzmann_weight = 0.5;
+    modes[0].collapse_z_score = 0.1;
+    modes[1].pose_index = 1;
+    modes[1].boltzmann_weight = 0.3;
+    modes[1].collapse_z_score = -0.2;
+    modes[2].pose_index = 2;
+    modes[2].boltzmann_weight = 0.2;
+    modes[2].collapse_z_score = -4.2;
+    modes[2].collapsed = true;
+    const double expected_contribution = -0.2 * std::log2(0.2);
+
+    shannon::HandrailConfig cfg;
+    cfg.log_path = "/dev/null";
+    cfg.on_first_collapse = shannon::HandrailAction::LOG_ONLY;
+    shannon::HandrailEngine engine(std::move(cfg));
+    int callbacks = 0;
+    shannon::DeadModeNotice seen{};
+    engine.set_dead_mode_callback([&](const shannon::DeadModeNotice& notice) {
+        ++callbacks;
+        seen = notice;
+    });
+
+    const QuarantineResult result = quarantine_dead_modes(modes, 4, &engine);
+    ASSERT_EQ(result.dead_modes.size(), 1u);
+    EXPECT_EQ(result.dead_modes[0].pose_index, 2u);
+    EXPECT_EQ(result.dead_modes[0].complex_index, 4u);
+    EXPECT_DOUBLE_EQ(result.dead_modes[0].last_known_weight, 0.2);
+    EXPECT_NEAR(result.dead_modes[0].entropy_contribution_bits, expected_contribution, 1e-12);
+    EXPECT_DOUBLE_EQ(result.dead_modes[0].collapse_z_score, -4.2);
+    EXPECT_EQ(result.dead_modes[0].reason, DeadModeReason::Collapsed);
+    EXPECT_NEAR(result.quarantined_mass, 0.2, 1e-15);
+    EXPECT_NEAR(result.live_mass_before_renormalization, 0.8, 1e-15);
+    EXPECT_NEAR(
+        result.quarantined_mass + result.live_mass_before_renormalization,
+        result.original_mass,
+        1e-15);
+    EXPECT_DOUBLE_EQ(result.live_weights[2], 0.0);
+    EXPECT_NEAR(result.live_weights[0], 0.5 / 0.8, 1e-15);
+    EXPECT_NEAR(result.live_weights[1], 0.3 / 0.8, 1e-15);
+    EXPECT_GT(result.live_weights[0], result.live_weights[1]);
+    double live_sum = 0.0;
+    for (double live : result.live_weights) live_sum += live;
+    EXPECT_NEAR(live_sum, 1.0, 1e-15);
+    EXPECT_GT(std::abs(result.live_weights[0] - 0.5), 1e-9);
+
+    EXPECT_EQ(callbacks, 1);
+    EXPECT_EQ(seen.pose_index, 2u);
+    EXPECT_DOUBLE_EQ(seen.last_known_weight, 0.2);
+    EXPECT_NEAR(seen.entropy_contribution_bits, expected_contribution, 1e-12);
+    EXPECT_DOUBLE_EQ(seen.collapse_z_score, -4.2);
+    EXPECT_STREQ(seen.reason, "collapsed");
+    EXPECT_EQ(engine.total_dead_modes(), 1);
+    EXPECT_EQ(engine.last_verdict(), shannon::HandrailVerdict::DEAD_MODE);
+    EXPECT_EQ(engine.total_collapses(), 0);
+    EXPECT_STREQ(shannon::handrail_verdict_name(shannon::HandrailVerdict::PASS), "pass");
+    EXPECT_STREQ(shannon::handrail_verdict_name(shannon::HandrailVerdict::FLAG), "flag");
+    EXPECT_STREQ(shannon::handrail_verdict_name(shannon::HandrailVerdict::REFUSE), "refuse");
+    EXPECT_STREQ(shannon::handrail_verdict_name(shannon::HandrailVerdict::DEAD_MODE), "dead_mode");
+
+    std::vector<DeadModeInput> dominant(1);
+    dominant[0].pose_index = 0;
+    dominant[0].boltzmann_weight = 0.999;
+    const QuarantineResult kept = quarantine_dead_modes(dominant, 0, nullptr);
+    EXPECT_TRUE(kept.dead_modes.empty());
+    EXPECT_NEAR(kept.live_weights[0], 1.0, 1e-15);
+    EXPECT_EQ(engine.total_dead_modes(), 1);
 }
 
 TEST(JepaFreeEnergy, RankOneCollapseDoesNotSatisfyTheFloor) {

@@ -61,12 +61,45 @@ void HandrailEngine::evaluate(const CollapseResult& result) {
     }
 }
 
+void HandrailEngine::note_dead_mode(const DeadModeNotice& notice) {
+    total_dead_modes_.fetch_add(1, std::memory_order_relaxed);
+    last_verdict_ = HandrailVerdict::DEAD_MODE;
+
+    std::FILE* fp = nullptr;
+    const bool is_stderr = (cfg_.log_path.empty() || cfg_.log_path == "/dev/stderr");
+    if (is_stderr) {
+        fp = stderr;
+    } else {
+        fp = std::fopen(cfg_.log_path.c_str(), "a");
+    }
+    if (fp != nullptr) {
+        std::fprintf(fp,
+            "[SHANNON HANDRAIL] %s complex=%zu pose=%zu "
+            "last_known_weight=%.17g entropy_contribution_bits=%.17g z=%.17g reason=%s\n",
+            handrail_verdict_name(HandrailVerdict::DEAD_MODE),
+            notice.complex_index,
+            notice.pose_index,
+            notice.last_known_weight,
+            notice.entropy_contribution_bits,
+            notice.collapse_z_score,
+            notice.reason != nullptr ? notice.reason : "unknown");
+        if (!is_stderr) std::fclose(fp);
+    }
+    if (dead_mode_callback_) dead_mode_callback_(notice);
+}
+
+void HandrailEngine::set_dead_mode_callback(std::function<void(const DeadModeNotice&)> callback) {
+    dead_mode_callback_ = std::move(callback);
+}
+
 void HandrailEngine::reset() {
     consecutive_collapses_.store(0, std::memory_order_relaxed);
     total_collapses_.store(0, std::memory_order_relaxed);
     total_expansions_.store(0, std::memory_order_relaxed);
     total_oscillations_.store(0, std::memory_order_relaxed);
     escalated_.store(0, std::memory_order_relaxed);
+    total_dead_modes_.store(0, std::memory_order_relaxed);
+    last_verdict_ = HandrailVerdict::PASS;
 }
 
 int HandrailEngine::total_collapses() const {
@@ -83,6 +116,14 @@ int HandrailEngine::total_oscillations() const {
 
 int HandrailEngine::escalated_actions() const {
     return escalated_.load(std::memory_order_relaxed);
+}
+
+int HandrailEngine::total_dead_modes() const {
+    return total_dead_modes_.load(std::memory_order_relaxed);
+}
+
+HandrailVerdict HandrailEngine::last_verdict() const noexcept {
+    return last_verdict_;
 }
 
 bool HandrailEngine::cooldown_ok() const {

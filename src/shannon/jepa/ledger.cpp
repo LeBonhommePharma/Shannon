@@ -5,6 +5,7 @@
 
 #include "shannon/jepa/free_energy.hpp"
 #include "shannon/jepa/model.hpp"
+#include "shannon/handrail.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -283,6 +284,71 @@ double mahalanobis_distance(
     return std::sqrt(form);
 }
 
+QuarantineResult quarantine_dead_modes(
+    const std::vector<DeadModeInput>& modes,
+    std::size_t complex_index,
+    shannon::HandrailEngine* handrail) {
+    QuarantineResult out;
+    out.live_weights.assign(modes.size(), 0.0);
+    std::vector<char> dead(modes.size(), 0);
+    for (std::size_t i = 0; i < modes.size(); ++i) {
+        const DeadModeInput& mode = modes[i];
+        if (!std::isfinite(mode.boltzmann_weight) || mode.boltzmann_weight < 0.0) {
+            throw std::invalid_argument("quarantine_dead_modes: weight must be finite and non-negative");
+        }
+        out.original_mass += mode.boltzmann_weight;
+        const double contribution = (mode.boltzmann_weight > 0.0)
+            ? -mode.boltzmann_weight * std::log2(mode.boltzmann_weight)
+            : 0.0;
+        DeadModeReason reason = DeadModeReason::Collapsed;
+        bool is_dead = false;
+        if (mode.collapsed) {
+            is_dead = true;
+            reason = DeadModeReason::Collapsed;
+        } else if (!(mode.boltzmann_weight > kDeadWeightFloor)) {
+            is_dead = true;
+            reason = DeadModeReason::NearZeroWeight;
+        } else if (mode.boltzmann_weight <= 0.5 &&
+                   contribution < kDeadEntropyContributionFloor) {
+            is_dead = true;
+            reason = DeadModeReason::EntropyContributionBelowFloor;
+        }
+        if (!is_dead) {
+            out.live_mass_before_renormalization += mode.boltzmann_weight;
+            continue;
+        }
+        dead[i] = 1;
+        DeadModeRecord record;
+        record.complex_index = complex_index;
+        record.pose_index = mode.pose_index;
+        record.last_known_weight = mode.boltzmann_weight;
+        record.entropy_contribution_bits = (mode.entropy_contribution_bits > 0.0)
+            ? mode.entropy_contribution_bits
+            : contribution;
+        record.collapse_z_score = mode.collapse_z_score;
+        record.reason = reason;
+        out.quarantined_mass += mode.boltzmann_weight;
+        out.dead_modes.push_back(record);
+        if (handrail != nullptr) {
+            shannon::DeadModeNotice notice;
+            notice.complex_index = complex_index;
+            notice.pose_index = mode.pose_index;
+            notice.last_known_weight = record.last_known_weight;
+            notice.entropy_contribution_bits = record.entropy_contribution_bits;
+            notice.collapse_z_score = record.collapse_z_score;
+            notice.reason = dead_mode_reason_name(reason);
+            handrail->note_dead_mode(notice);
+        }
+    }
+    out.every_mode_dead = !modes.empty() && out.dead_modes.size() == modes.size();
+    if (!(out.live_mass_before_renormalization > 0.0)) return out;
+    for (std::size_t i = 0; i < modes.size(); ++i) {
+        if (dead[i]) continue;
+        out.live_weights[i] = modes[i].boltzmann_weight / out.live_mass_before_renormalization;
+    }
+    return out;
+}
+
 ComplexLedger analyze_pose_population(
     const double* predicted,
     const double* pose_latents,
@@ -299,21 +365,29 @@ ComplexLedger analyze_pose_population(
         throw std::invalid_argument("analyze_pose_population: empty latent");
     }
 
-    std::vector<double> weight(n_poses, 0.0);
-    double weight_sum = 0.0;
+    std::vector<DeadModeInput> mode_inputs(n_poses);
     for (std::size_t i = 0; i < n_poses; ++i) {
-        weight[i] = ledger[i].boltzmann_weight;
-        if (weight[i] > 0.0) weight_sum += weight[i];
+        mode_inputs[i].pose_index = ledger[i].pose_index;
+        mode_inputs[i].boltzmann_weight = ledger[i].boltzmann_weight;
+        mode_inputs[i].entropy_contribution_bits = ledger[i].entropy_contribution_bits;
+        mode_inputs[i].collapse_z_score = 0.0;
+        mode_inputs[i].collapsed = false;
     }
-    if (!(weight_sum > 0.0)) {
+    const QuarantineResult quarantine = quarantine_dead_modes(mode_inputs, complex_index, nullptr);
+    if (!(quarantine.original_mass > 0.0)) {
         throw std::runtime_error("analyze_pose_population: Boltzmann weights are empty");
     }
-    for (double& w : weight) w /= weight_sum;
+    const std::vector<double>& weight = quarantine.live_weights;
 
     std::vector<double> boltzmann_centroid(dim, 0.0);
     std::vector<double> uniform_centroid(dim, 0.0);
-    const double inv_n = 1.0 / static_cast<double>(n_poses);
+    std::size_t n_live = 0;
+    for (double live : weight) {
+        if (live > 0.0) ++n_live;
+    }
+    const double inv_n = (n_live > 0) ? 1.0 / static_cast<double>(n_live) : 0.0;
     for (std::size_t i = 0; i < n_poses; ++i) {
+        if (!(weight[i] > 0.0)) continue;
         const double* latent = pose_latents + i * dim;
         for (std::size_t d = 0; d < dim; ++d) {
             boltzmann_centroid[d] += weight[i] * latent[d];
@@ -327,6 +401,9 @@ ComplexLedger analyze_pose_population(
     }
 
     ComplexLedger out;
+    out.quarantine = quarantine.dead_modes;
+    out.quarantined_mass = quarantine.quarantined_mass;
+    out.live_mass_before_renormalization = quarantine.live_mass_before_renormalization;
     out.alignment.distance_to_boltzmann_centroid =
         std::sqrt(squared_distance(predicted, boltzmann_centroid.data(), dim));
     out.alignment.distance_to_uniform_centroid =
@@ -373,7 +450,7 @@ ComplexLedger analyze_pose_population(
     for (std::size_t i = 0; i < n_poses; ++i) {
         const double shifted = std::exp(log_kernel[i] - max_log_kernel);
         kernel_sum_b += weight[i] * shifted;
-        kernel_sum_u += inv_n * shifted;
+        if (weight[i] > 0.0) kernel_sum_u += inv_n * shifted;
     }
     const double log_mass_b = max_log_kernel + std::log(std::max(kernel_sum_b, std::numeric_limits<double>::min()));
     const double log_mass_u = max_log_kernel + std::log(std::max(kernel_sum_u, std::numeric_limits<double>::min()));
@@ -392,8 +469,14 @@ ComplexLedger analyze_pose_population(
     double partition = 0.0;
     for (double logit : logits) partition += std::exp(logit - max_logit);
     std::vector<double> proximity_probability(n_poses, 0.0);
+    double live_proximity_mass = 0.0;
     for (std::size_t i = 0; i < n_poses; ++i) {
+        if (!(weight[i] > 0.0)) continue;
         proximity_probability[i] = std::exp(logits[i] - max_logit) / partition;
+        live_proximity_mass += proximity_probability[i];
+    }
+    if (live_proximity_mass > 0.0) {
+        for (double& probability : proximity_probability) probability /= live_proximity_mass;
     }
 
     out.collapse.spearman = spearman_correlation(weight, proximity);
@@ -441,6 +524,7 @@ ComplexLedger analyze_pose_population(
         row.energy = ledger[i].energy;
         row.entropy_contribution_bits = ledger[i].entropy_contribution_bits;
         row.boltzmann_weight = ledger[i].boltzmann_weight;
+        row.live_weight = weight[i];
         row.thermodynamic_rank = ledger[i].thermodynamic_rank;
         row.latent_error = error[i];
         row.proximity = proximity[i];
@@ -478,6 +562,9 @@ PopulationLedger summarize_ledgers(const std::vector<ComplexLedger>& complexes) 
         summary.n_poses += complex.poses.size();
         summary.n_high_weight_high_error += complex.n_high_weight_high_error;
         summary.n_low_weight_low_error += complex.n_low_weight_low_error;
+        summary.quarantined_mass += complex.quarantined_mass;
+        summary.quarantine.insert(
+            summary.quarantine.end(), complex.quarantine.begin(), complex.quarantine.end());
         if (summary.top_k == 0) summary.top_k = complex.collapse.top_k;
         if (std::isfinite(complex.alignment.distance_to_boltzmann_centroid)) {
             distance_b += complex.alignment.distance_to_boltzmann_centroid;

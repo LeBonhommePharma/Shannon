@@ -230,6 +230,7 @@ void write_pose_json(std::ostringstream& out, const PoseDiagnostic& pose) {
         << ", \"energy\": " << pose.energy
         << ", \"entropy_contribution_bits\": " << pose.entropy_contribution_bits
         << ", \"boltzmann_weight\": " << pose.boltzmann_weight
+        << ", \"live_weight\": " << pose.live_weight
         << ", \"thermodynamic_rank\": " << pose.thermodynamic_rank
         << ", \"latent_error\": " << pose.latent_error
         << ", \"proximity\": " << pose.proximity
@@ -286,6 +287,23 @@ void write_arm_json(std::ostringstream& out, const ArmReport& arm) {
         << "          \"penalty\": " << arm.ledger.latent_free_energy.penalty << ",\n"
         << "          \"leading_eigenvalue_fraction\": "
         << arm.ledger.latent_free_energy.leading_eigenvalue_fraction << "\n"
+        << "        },\n"
+        << "        \"quarantine\": {\n"
+        << "          \"n_dead_modes\": " << arm.ledger.quarantine.size() << ",\n"
+        << "          \"quarantined_mass\": " << arm.ledger.quarantined_mass << ",\n"
+        << "          \"records\": [\n";
+    for (std::size_t i = 0; i < arm.ledger.quarantine.size(); ++i) {
+        const DeadModeRecord& record = arm.ledger.quarantine[i];
+        out << "            {\"complex_index\": " << record.complex_index
+            << ", \"pose_index\": " << record.pose_index
+            << ", \"last_known_weight\": " << record.last_known_weight
+            << ", \"entropy_contribution_bits\": " << record.entropy_contribution_bits
+            << ", \"collapse_z_score\": " << record.collapse_z_score
+            << ", \"reason\": \"" << dead_mode_reason_name(record.reason) << "\"}";
+        if (i + 1 < arm.ledger.quarantine.size()) out << ",\n";
+        else out << "\n";
+    }
+    out << "          ]\n"
         << "        },\n"
         << "        \"poses\": [\n";
     for (std::size_t i = 0; i < arm.ledger.poses.size(); ++i) {

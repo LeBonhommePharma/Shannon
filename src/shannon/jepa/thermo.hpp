@@ -12,6 +12,14 @@
 //   ΔG  = ΔH − TΔS    when entropy collapse is ON
 //   ΔG  = ΔH          when entropy collapse is OFF
 //
+// T is the Kelvin temperature. kT = k_B T with
+// k_B = kBoltzmannKcalPerMolPerKelvin, and
+//   ΔS = k_B ln(2) (H − log2 N)
+// via bits_shift_to_delta_s. FlexAID's SoftBeta path instead uses a
+// unitless softmax temperature in G̃ = H̃ − T·S̃. That reduced T is not
+// used here, so the ledger and the latent free-energy floor share one
+// conversion and CF energies are not rescaled.
+//
 // The context view carries pocket and ligand composition only. The target
 // view adds the bound CF block. Entropy-collapse channels are written into
 // the target view only when the switch is ON; otherwise those channels are 0.

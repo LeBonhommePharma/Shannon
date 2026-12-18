@@ -192,8 +192,7 @@ ThermoQuantities evaluate_thermodynamics(
     }
 
     out.entropy_shift_bits = out.entropy_bits - out.uniform_entropy_bits;
-    constexpr double kLn2 = 0.693147180559945309417;
-    out.delta_s = kBoltzmannKcalPerMolPerKelvin * kLn2 * out.entropy_shift_bits;
+    out.delta_s = bits_shift_to_delta_s(out.entropy_shift_bits);
     out.t_delta_s = temperature_K * out.delta_s;
     out.delta_g_without_entropy = out.delta_h;
     out.delta_g_with_entropy = out.delta_h - out.t_delta_s;

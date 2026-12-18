@@ -61,7 +61,19 @@ static_assert(kPredictorIn == kLatentDim + kConditionDim);
 
 // Gas constant in kcal mol^-1 K^-1. TΔS uses this value so the entropy
 // correction lives in the same energy unit as the CF matrix.
+//
+// This is not FlexAID's unitless softmax temperature. There β = 1/T and
+// G̃ = H̃ − T·S̃ with H̃ and S̃ already reduced. Here T is Kelvin, the
+// Boltzmann factor is exp(−E / (k_B T)), and a shift of entropy in bits
+// becomes kcal mol^-1 K^-1 by k_B ln(2).
 inline constexpr double kBoltzmannKcalPerMolPerKelvin = 0.00198720425864083;
+inline constexpr double kNaturalLog2 = 0.693147180559945309417;
+
+// ΔS [kcal mol^-1 K^-1] from an entropy shift in bits. Shared by the
+// configurational ledger and the latent free-energy floor.
+[[nodiscard]] inline double bits_shift_to_delta_s(double entropy_shift_bits) noexcept {
+    return kBoltzmannKcalPerMolPerKelvin * kNaturalLog2 * entropy_shift_bits;
+}
 inline constexpr double kContactSigmaAngstrom = 1.5;
 inline constexpr double kEnergySquashKcal = 50.0;
 inline constexpr double kCollapsedStd = 1.0e-3;
@@ -117,9 +129,6 @@ struct JepaHyperparams {
     double adam_eps = 1.0e-8;
     double grad_clip = 5.0;          // <= 0 disables clipping
     double ema_decay = 0.99;         // target = decay * target + (1-decay) * context
-    double variance_gamma = 0.2;     // hinge target for per-dimension std
-    double variance_weight = 0.1;    // multiplies the variance hinge
-    double variance_eps = 1.0e-6;
     double smooth_l1_beta = 1.0;
     LossKind loss = LossKind::SmoothL1;
     double temperature_K = 298.0;
@@ -146,7 +155,10 @@ struct RepresentationDiagnostics {
 
 struct StepResult {
     double latent_loss = 0.0;
-    double variance_penalty = 0.0;
+    double free_energy_penalty = 0.0;       // −TΔS of the latent spectrum, kcal/mol
+    double latent_entropy_bits = 0.0;
+    double latent_entropy_reference_bits = 0.0;
+    double latent_t_delta_s = 0.0;          // kcal/mol, ≤ 0
     double objective = 0.0;
     double grad_norm = 0.0;
     RepresentationDiagnostics representation{};
@@ -161,24 +173,32 @@ struct FeatureBatch {
     const double* context = nullptr;
     const double* target = nullptr;
     const double* condition = nullptr;
+    // Optional stop-gradient Boltzmann weights, length batch. Null means
+    // a uniform ensemble. These weights are a function of CF enthalpies;
+    // the latent floor does not recompute or reorder them.
+    const double* boltzmann_weights = nullptr;
     std::size_t batch = 0;
 };
 
 // Switches for one optimisation step. The product path is the JEPA default
-// (stop-gradient, EMA target, predictor, variance hinge). The shared-encoder
-// path is the symmetric baseline used to measure representation collapse:
-// one encoder, gradients through both views, no EMA and no predictor.
+// (stop-gradient, EMA target, predictor, −TΔS latent free-energy floor).
+// The shared-encoder path is the symmetric baseline used to measure
+// representation collapse: one encoder, gradients through both views, no
+// EMA and no predictor.
 struct StepSwitches {
     bool stop_gradient = true;
     bool apply_ema = true;
-    bool apply_variance_penalty = true;
+    bool apply_free_energy = true;
     bool update_predictor = true;
     bool shared_encoder = false;
 };
 
 struct EvalResult {
     double latent_loss = 0.0;
-    double variance_penalty = 0.0;
+    double free_energy_penalty = 0.0;
+    double latent_entropy_bits = 0.0;
+    double latent_entropy_reference_bits = 0.0;
+    double latent_t_delta_s = 0.0;
     RepresentationDiagnostics representation{};
 };
 

@@ -3,6 +3,7 @@
 // Apache-2.0 © 2026 Le Bonhomme Pharma
 #include "shannon/jepa/ledger.hpp"
 
+#include "shannon/jepa/free_energy.hpp"
 #include "shannon/jepa/model.hpp"
 
 #include <algorithm>
@@ -288,7 +289,8 @@ ComplexLedger analyze_pose_population(
     std::size_t n_poses,
     std::size_t dim,
     const std::vector<PoseLedgerEntry>& ledger,
-    std::size_t complex_index) {
+    std::size_t complex_index,
+    double temperature_K) {
     if (ledger.size() != n_poses) {
         throw std::invalid_argument("analyze_pose_population: ledger size does not match the population");
     }
@@ -453,6 +455,11 @@ ComplexLedger analyze_pose_population(
         if (row.low_weight_low_error) ++out.n_low_weight_low_error;
         out.poses.push_back(row);
     }
+    std::vector<double> energies(n_poses, 0.0);
+    for (std::size_t i = 0; i < n_poses; ++i) energies[i] = ledger[i].energy;
+    // Audit only: latent_gradient is null, so this does not write into training.
+    out.latent_free_energy = latent_free_energy(
+        pose_latents, weight.data(), n_poses, dim, temperature_K, energies.data(), nullptr);
     return out;
 }
 
@@ -463,8 +470,10 @@ PopulationLedger summarize_ledgers(const std::vector<ComplexLedger>& complexes) 
     double log_mass_b = 0, log_mass_u = 0, ratio = 0, log_density = 0;
     double spearman = 0, kendall = 0, recall = 0;
     double pr_b = 0, pr_q = 0, h_b = 0, h_q = 0, gap = 0, kl_qp = 0, kl_pq = 0, js = 0;
+    double fe_entropy = 0, fe_reference = 0, fe_shift = 0, fe_ds = 0, fe_tds = 0;
+    double fe_dh = 0, fe_dg = 0, fe_penalty = 0, fe_leading = 0;
     std::size_t n_align = 0, n_maha = 0, n_mass = 0, n_ratio = 0, n_log = 0;
-    std::size_t n_spearman = 0, n_recall = 0, n_div = 0;
+    std::size_t n_spearman = 0, n_recall = 0, n_div = 0, n_floor = 0;
     for (const ComplexLedger& complex : complexes) {
         summary.n_poses += complex.poses.size();
         summary.n_high_weight_high_error += complex.n_high_weight_high_error;
@@ -515,6 +524,18 @@ PopulationLedger summarize_ledgers(const std::vector<ComplexLedger>& complexes) 
             js += complex.collapse.js_divergence_bits;
             ++n_div;
         }
+        if (std::isfinite(complex.latent_free_energy.penalty)) {
+            fe_entropy += complex.latent_free_energy.entropy_bits;
+            fe_reference += complex.latent_free_energy.reference_bits;
+            fe_shift += complex.latent_free_energy.entropy_shift_bits;
+            fe_ds += complex.latent_free_energy.delta_s;
+            fe_tds += complex.latent_free_energy.t_delta_s;
+            fe_dh += complex.latent_free_energy.delta_h;
+            fe_dg += complex.latent_free_energy.delta_g;
+            fe_penalty += complex.latent_free_energy.penalty;
+            fe_leading += complex.latent_free_energy.leading_eigenvalue_fraction;
+            ++n_floor;
+        }
         summary.poses.insert(summary.poses.end(), complex.poses.begin(), complex.poses.end());
     }
     summary.n_spearman_defined = n_spearman;
@@ -549,6 +570,16 @@ PopulationLedger summarize_ledgers(const std::vector<ComplexLedger>& complexes) 
     summary.collapse.kl_proximity_from_boltzmann = finish_mean(kl_qp, n_div);
     summary.collapse.kl_boltzmann_from_proximity = finish_mean(kl_pq, n_div);
     summary.collapse.js_divergence_bits = finish_mean(js, n_div);
+    summary.latent_free_energy.entropy_bits = finish_mean(fe_entropy, n_floor);
+    summary.latent_free_energy.reference_bits = finish_mean(fe_reference, n_floor);
+    summary.latent_free_energy.entropy_shift_bits = finish_mean(fe_shift, n_floor);
+    summary.latent_free_energy.delta_s = finish_mean(fe_ds, n_floor);
+    summary.latent_free_energy.t_delta_s = finish_mean(fe_tds, n_floor);
+    summary.latent_free_energy.delta_h = finish_mean(fe_dh, n_floor);
+    summary.latent_free_energy.delta_g = finish_mean(fe_dg, n_floor);
+    summary.latent_free_energy.penalty = finish_mean(fe_penalty, n_floor);
+    summary.latent_free_energy.leading_eigenvalue_fraction = finish_mean(fe_leading, n_floor);
+    summary.latent_free_energy.rank_max = complexes.empty() ? 0 : complexes.front().latent_free_energy.rank_max;
     return summary;
 }
 
@@ -590,7 +621,13 @@ PopulationLedger ledger_from_model(
             model.encode_target_latents(pose_features.data(), n_poses, pose_latents.data());
         }
         complexes.push_back(analyze_pose_population(
-            predicted.data(), pose_latents.data(), n_poses, kLatentDim, thermo[c].ledger, c));
+            predicted.data(),
+            pose_latents.data(),
+            n_poses,
+            kLatentDim,
+            thermo[c].ledger,
+            c,
+            temperature_K));
     }
     return summarize_ledgers(complexes);
 }

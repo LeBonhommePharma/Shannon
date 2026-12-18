@@ -367,12 +367,11 @@ TEST(JepaModel, LinearForwardAndBackwardMatchFiniteDifference) {
 TEST(JepaModel, StopGradientZerosTargetGradAndContextGradMatches) {
     JepaHyperparams hyperparams;
     hyperparams.smooth_l1_beta = 100.0;
-    hyperparams.variance_weight = 0.0;
     ShannonJepa model(hyperparams, 21);
     std::vector<double> context, target, condition;
     const FeatureBatch batch = constant_batch(context, target, condition, 4, 0.25, -0.15);
     StepSwitches switches;
-    switches.apply_variance_penalty = false;
+    switches.apply_free_energy = false;
     switches.apply_ema = false;
     const StepResult result = model.step(batch, switches, false);
     EXPECT_FALSE(result.updated);
@@ -432,7 +431,6 @@ TEST(JepaModel, StopGradientZerosTargetGradAndContextGradMatches) {
 TEST(JepaModel, TargetGradientFlowsWhenStopGradientIsOff) {
     JepaHyperparams hyperparams;
     hyperparams.smooth_l1_beta = 100.0;
-    hyperparams.variance_weight = 0.0;
     hyperparams.loss = LossKind::L2;
     ShannonJepa model(hyperparams, 33);
     std::vector<double> context, target, condition;
@@ -440,7 +438,7 @@ TEST(JepaModel, TargetGradientFlowsWhenStopGradientIsOff) {
     StepSwitches switches;
     switches.stop_gradient = false;
     switches.apply_ema = false;
-    switches.apply_variance_penalty = false;
+    switches.apply_free_energy = false;
     switches.update_predictor = true;
     const StepResult result = model.step(batch, switches, false);
     EXPECT_FALSE(result.updated);
@@ -479,7 +477,6 @@ TEST(JepaModel, EmaTracksContextAfterAnUpdate) {
 
     JepaHyperparams hyperparams;
     hyperparams.learning_rate = 1.0e-2;
-    hyperparams.variance_weight = 0.0;
     hyperparams.mode = EntropyCollapseMode::On;
     hyperparams.ema_decay = 0.8;
     ShannonJepa model(hyperparams, 4);
@@ -528,7 +525,6 @@ TEST(JepaModel, TrainingLowersLatentDistanceOnAFixedBatch) {
     const FeatureBatch batch = constant_batch(context, target, condition, 8, 0.2, -0.4);
     JepaHyperparams hyperparams;
     hyperparams.learning_rate = 5.0e-3;
-    hyperparams.variance_weight = 0.05;
     hyperparams.smooth_l1_beta = 1.0;
     ShannonJepa model(hyperparams, 6);
     const double initial = model.evaluate(batch).latent_loss;
@@ -542,11 +538,11 @@ TEST(JepaModel, TrainingLowersLatentDistanceOnAFixedBatch) {
     EXPECT_LT(last, initial);
 }
 
-TEST(JepaModel, VarianceHingeResistsConstantLatents) {
+TEST(JepaModel, FreeEnergyFloorResistsConstantLatents) {
     // Every target row is the same vector, so a symmetric encoder (gradients
-    // through both views, no stop-gradient, no EMA, no variance hinge) can
-    // drive the whole batch to one latent. JEPA's stop-gradient, EMA target,
-    // and variance hinge are there to refuse that solution.
+    // through both views, no stop-gradient, no EMA, no free-energy floor)
+    // can drive the whole batch to one latent. JEPA's stop-gradient, EMA
+    // target, and −TΔS floor refuse that solution.
     constexpr std::size_t kBatch = 8;
     std::vector<double> context(kBatch * kFeatureDim, 0.0);
     std::vector<double> target(kBatch * kFeatureDim, 0.0);
@@ -569,33 +565,35 @@ TEST(JepaModel, VarianceHingeResistsConstantLatents) {
 
     JepaHyperparams shared_hp;
     shared_hp.learning_rate = 0.05;
-    shared_hp.variance_weight = 0.0;
     ShannonJepa shared_model(shared_hp, 4);
     StepSwitches shared_switches;
     shared_switches.shared_encoder = true;
     shared_switches.stop_gradient = false;
     shared_switches.apply_ema = false;
     shared_switches.update_predictor = false;
-    shared_switches.apply_variance_penalty = false;
+    shared_switches.apply_free_energy = false;
     for (int step = 0; step < 100; ++step) shared_model.step(batch, shared_switches, true);
     const RepresentationDiagnostics shared_diag =
         shared_model.encoder_diagnostics(context.data(), kBatch, false);
+    std::vector<double> shared_latents(kBatch * kLatentDim, 0.0);
+    shared_model.encode_context_latents(context.data(), kBatch, shared_latents.data());
+    const LatentFreeEnergy shared_floor =
+        latent_free_energy(shared_latents.data(), nullptr, kBatch, kLatentDim, shared_hp.temperature_K);
 
     JepaHyperparams jepa_hp;
     jepa_hp.learning_rate = 1.0e-2;
-    jepa_hp.variance_weight = 1.0;
-    jepa_hp.variance_gamma = 0.3;
     jepa_hp.ema_decay = 0.99;
     ShannonJepa jepa_model(jepa_hp, 4);
     StepSwitches jepa_switches;
     StepResult last{};
     for (int step = 0; step < 100; ++step) last = jepa_model.step(batch, jepa_switches, true);
-    const RepresentationDiagnostics jepa_diag =
-        jepa_model.encoder_diagnostics(context.data(), kBatch, false);
+    std::vector<double> jepa_latents(kBatch * kLatentDim, 0.0);
+    jepa_model.encode_context_latents(context.data(), kBatch, jepa_latents.data());
+    const LatentFreeEnergy jepa_floor =
+        latent_free_energy(jepa_latents.data(), nullptr, kBatch, kLatentDim, jepa_hp.temperature_K);
 
     EXPECT_LT(shared_diag.std_mean, 0.02);
-    EXPECT_GT(last.representation.std_min, 0.15);
-    EXPECT_GT(jepa_diag.std_mean, shared_diag.std_mean * 10.0);
+    EXPECT_GT(shared_floor.penalty, jepa_floor.penalty);
 }
 
 TEST(JepaAblation, OnAndOffShareInputsAndDifferInDeltaG) {
@@ -773,6 +771,77 @@ TEST(JepaLedger, AlignmentFlagsAndModeBaseline) {
     EXPECT_NEAR(matched.collapse.top_k_recall, 1.0, 1e-15);
     EXPECT_GT(matched.collapse.spearman, 0.0);
     EXPECT_FALSE(matched.poses[0].high_weight_high_error);
+}
+
+TEST(JepaFreeEnergy, RankOneCollapseDoesNotSatisfyTheFloor) {
+    constexpr std::size_t kCount = 8;
+    constexpr std::size_t kDim = 4;
+    constexpr double kTemperature = 298.0;
+    constexpr double kRejectedGamma = 0.2;
+    const double component = 0.5;
+    const double offsets[] = {-3.5, -2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.5};
+    std::vector<double> line(kCount * kDim, 0.0);
+    for (std::size_t i = 0; i < kCount; ++i) {
+        for (std::size_t d = 0; d < kDim; ++d) {
+            line[i * kDim + d] = offsets[i] * component;
+        }
+    }
+    std::vector<double> scaled = line;
+    for (double& value : scaled) value *= 100.0;
+    // Every marginal std is far above the old gamma, including after a
+    // further *100 scale. The rejected hinge is therefore already zero.
+    EXPECT_DOUBLE_EQ(variance_penalty(line.data(), kCount, kDim, kRejectedGamma, 1.0e-6), 0.0);
+    EXPECT_DOUBLE_EQ(variance_penalty(scaled.data(), kCount, kDim, kRejectedGamma, 1.0e-6), 0.0);
+
+    const LatentFreeEnergy collapsed =
+        latent_free_energy(line.data(), nullptr, kCount, kDim, kTemperature);
+    const LatentFreeEnergy collapsed_scaled =
+        latent_free_energy(scaled.data(), nullptr, kCount, kDim, kTemperature);
+    ASSERT_EQ(collapsed.rank_max, 4u);
+    const double full_floor =
+        kTemperature * kBoltzmannKcalPerMolPerKelvin * std::log(static_cast<double>(collapsed.rank_max));
+    EXPECT_GT(collapsed.leading_eigenvalue_fraction, 1.0 - 1.0e-8);
+    EXPECT_LT(collapsed.entropy_bits, 1.0e-8);
+    EXPECT_NEAR(collapsed.penalty, full_floor, 1.0e-8);
+    EXPECT_NEAR(collapsed.penalty, -collapsed.t_delta_s, 0.0);
+    EXPECT_NEAR(collapsed.delta_s, bits_shift_to_delta_s(collapsed.entropy_shift_bits), 0.0);
+    EXPECT_NEAR(collapsed_scaled.penalty, collapsed.penalty, 1.0e-6);
+    EXPECT_GT(collapsed.penalty, 0.99 * full_floor);
+
+    std::vector<double> spread(kCount * kDim, 0.0);
+    for (std::size_t axis = 0; axis < kDim; ++axis) {
+        spread[(2 * axis) * kDim + axis] = 1.0;
+        spread[(2 * axis + 1) * kDim + axis] = -1.0;
+    }
+    const LatentFreeEnergy full_rank =
+        latent_free_energy(spread.data(), nullptr, kCount, kDim, kTemperature);
+    EXPECT_NEAR(full_rank.entropy_bits, std::log2(static_cast<double>(kDim)), 1.0e-8);
+    EXPECT_LT(full_rank.penalty, 0.05 * collapsed.penalty);
+
+    std::vector<double> single_mode(kCount * kDim, 50.0);
+    const LatentFreeEnergy point =
+        latent_free_energy(single_mode.data(), nullptr, kCount, kDim, kTemperature);
+    EXPECT_NEAR(point.penalty, collapsed.penalty, 1.0e-8);
+    EXPECT_NEAR(point.leading_eigenvalue_fraction, 1.0, 1.0e-12);
+}
+
+TEST(JepaFreeEnergy, PenaltyGradientMatchesFiniteDifference) {
+    constexpr std::size_t kCount = 4;
+    constexpr std::size_t kDim = 2;
+    double latents[] = {0.2, -0.4, 1.0, 0.3, -0.7, 0.5, 0.4, -1.1};
+    std::vector<double> gradient(kCount * kDim, 0.0);
+    const LatentFreeEnergy value =
+        latent_free_energy(latents, nullptr, kCount, kDim, 298.0, nullptr, gradient.data());
+    EXPECT_GT(value.penalty, 0.0);
+    for (std::size_t i = 0; i < kCount * kDim; ++i) {
+        double slot = latents[i];
+        const double numeric = central_difference(slot, [&]() {
+            latents[i] = slot;
+            return latent_free_energy(latents, nullptr, kCount, kDim, 298.0).penalty;
+        });
+        latents[i] = slot;
+        EXPECT_NEAR(numeric, gradient[i], 1.0e-6) << i;
+    }
 }
 
 TEST(JepaCli, LossKindParserRejectsPoseReconstruction) {

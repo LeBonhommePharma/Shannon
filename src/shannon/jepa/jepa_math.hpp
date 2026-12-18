@@ -1,7 +1,9 @@
-// jepa_math.hpp — Latent distance, variance hinge, and symmetric eigensolver
+// jepa_math.hpp — Latent distance and the rejected marginal-std hinge
 //
-// All three latent losses are distances between embedding vectors.
-// None of them reads a coordinate, a contact distance, or an RMSD.
+// The latent losses are distances between embedding vectors.
+// variance_penalty is the old per-dimension standard-deviation floor.
+// It is not the training objective: a rank-1 cloud scaled along a dense
+// direction clears any fixed gamma. The −TΔS floor lives in free_energy.hpp.
 //
 // Apache-2.0 © 2026 Le Bonhomme Pharma
 #pragma once

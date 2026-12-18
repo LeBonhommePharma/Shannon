@@ -79,6 +79,12 @@ public:
         std::size_t batch,
         double* latents) const;
 
+    // Context encoder. latents is batch × kLatentDim.
+    void encode_context_latents(
+        const double* features,
+        std::size_t batch,
+        double* latents) const;
+
     // Diagnostics of one encoder on raw features (no predictor).
     [[nodiscard]] RepresentationDiagnostics encoder_diagnostics(
         const double* features,

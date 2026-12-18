@@ -35,7 +35,9 @@ struct AblationConfig {
 struct ArmReport {
     EntropyCollapseMode mode = EntropyCollapseMode::Off;
     double latent_loss = 0.0;
-    double variance_penalty = 0.0;
+    double free_energy_penalty = 0.0;
+    double latent_entropy_bits = 0.0;
+    double latent_t_delta_s = 0.0;
     double objective = 0.0;
     double representation_variance = 0.0;
     double representation_std_min = 0.0;

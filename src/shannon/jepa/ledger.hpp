@@ -11,6 +11,7 @@
 // Apache-2.0 © 2026 Le Bonhomme Pharma
 #pragma once
 
+#include "shannon/jepa/free_energy.hpp"
 #include "shannon/jepa/thermo.hpp"
 
 #include <cstddef>
@@ -80,12 +81,15 @@ struct ComplexLedger {
     CollapseAlignment collapse{};
     std::size_t n_high_weight_high_error = 0;
     std::size_t n_low_weight_low_error = 0;
+    // Read-only spectral free energy of this pose cloud. Not back-propagated.
+    LatentFreeEnergy latent_free_energy{};
     std::vector<PoseDiagnostic> poses;
 };
 
 struct PopulationLedger {
     EnsembleAlignment alignment{};
     CollapseAlignment collapse{};
+    LatentFreeEnergy latent_free_energy{};
     std::size_t n_complexes = 0;
     std::size_t n_poses = 0;
     std::size_t n_spearman_defined = 0;
@@ -123,7 +127,8 @@ struct PopulationLedger {
     std::size_t n_poses,
     std::size_t dim,
     const std::vector<PoseLedgerEntry>& ledger,
-    std::size_t complex_index);
+    std::size_t complex_index,
+    double temperature_K = 298.0);
 
 [[nodiscard]] PopulationLedger summarize_ledgers(const std::vector<ComplexLedger>& complexes);
 

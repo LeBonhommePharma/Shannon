@@ -129,8 +129,10 @@ ArmReport run_arm(EntropyCollapseMode mode, const AblationConfig& config, const 
     ArmReport arm;
     arm.mode = mode;
     arm.latent_loss = evaluation.latent_loss;
-    arm.variance_penalty = evaluation.variance_penalty;
-    arm.objective = evaluation.latent_loss + hyperparams.variance_weight * evaluation.variance_penalty;
+    arm.free_energy_penalty = evaluation.free_energy_penalty;
+    arm.latent_entropy_bits = evaluation.latent_entropy_bits;
+    arm.latent_t_delta_s = evaluation.latent_t_delta_s;
+    arm.objective = evaluation.latent_loss + evaluation.free_energy_penalty;
     arm.representation_variance = evaluation.representation.variance_mean;
     arm.representation_std_min = evaluation.representation.std_min;
     arm.representation_std_mean = evaluation.representation.std_mean;
@@ -176,7 +178,7 @@ ArmReport run_arm(EntropyCollapseMode mode, const AblationConfig& config, const 
         const PopulationLedger again_ledger = ledger_from_model(
             repeat, prepared.samples, prepared.thermo, prepared.collapse, mode, config.temperature_K);
         arm.deterministic_repeat = (again.latent_loss == arm.latent_loss) &&
-            (again.variance_penalty == arm.variance_penalty) &&
+            (again.free_energy_penalty == arm.free_energy_penalty) &&
             (again.representation.effective_rank == arm.effective_rank) &&
             (again_ledger.collapse.spearman == arm.ledger.collapse.spearman) &&
             (again_ledger.alignment.distance_to_boltzmann_centroid ==
@@ -240,7 +242,9 @@ void write_arm_json(std::ostringstream& out, const ArmReport& arm) {
     out << "    {\n"
         << "      \"entropy_collapse\": \"" << entropy_collapse_name(arm.mode) << "\",\n"
         << "      \"latent_loss\": " << arm.latent_loss << ",\n"
-        << "      \"variance_penalty\": " << arm.variance_penalty << ",\n"
+        << "      \"free_energy_penalty\": " << arm.free_energy_penalty << ",\n"
+        << "      \"latent_entropy_bits\": " << arm.latent_entropy_bits << ",\n"
+        << "      \"latent_t_delta_s\": " << arm.latent_t_delta_s << ",\n"
         << "      \"objective\": " << arm.objective << ",\n"
         << "      \"representation_variance\": " << arm.representation_variance << ",\n"
         << "      \"representation_std_min\": " << arm.representation_std_min << ",\n"
@@ -271,6 +275,18 @@ void write_arm_json(std::ostringstream& out, const ArmReport& arm) {
         << "        \"collapse\": {\n";
     write_collapse_json(out, arm.ledger.collapse, "          ");
     out << "\n        },\n"
+        << "        \"latent_free_energy\": {\n"
+        << "          \"entropy_bits\": " << arm.ledger.latent_free_energy.entropy_bits << ",\n"
+        << "          \"reference_bits\": " << arm.ledger.latent_free_energy.reference_bits << ",\n"
+        << "          \"entropy_shift_bits\": " << arm.ledger.latent_free_energy.entropy_shift_bits << ",\n"
+        << "          \"delta_s\": " << arm.ledger.latent_free_energy.delta_s << ",\n"
+        << "          \"t_delta_s\": " << arm.ledger.latent_free_energy.t_delta_s << ",\n"
+        << "          \"delta_h\": " << arm.ledger.latent_free_energy.delta_h << ",\n"
+        << "          \"delta_g\": " << arm.ledger.latent_free_energy.delta_g << ",\n"
+        << "          \"penalty\": " << arm.ledger.latent_free_energy.penalty << ",\n"
+        << "          \"leading_eigenvalue_fraction\": "
+        << arm.ledger.latent_free_energy.leading_eigenvalue_fraction << "\n"
+        << "        },\n"
         << "        \"poses\": [\n";
     for (std::size_t i = 0; i < arm.ledger.poses.size(); ++i) {
         write_pose_json(out, arm.ledger.poses[i]);
@@ -375,7 +391,9 @@ std::string ablation_report_text(const AblationReport& report) {
     auto line = [&](const char* label, const ArmReport& arm) {
         out << label
             << "  latent_loss=" << arm.latent_loss
-            << "  variance_penalty=" << arm.variance_penalty
+            << "  free_energy_penalty=" << arm.free_energy_penalty
+            << "  latent_entropy_bits=" << arm.latent_entropy_bits
+            << "  latent_t_delta_s=" << arm.latent_t_delta_s
             << "  objective=" << arm.objective
             << "  repr_variance=" << arm.representation_variance
             << "  std_min=" << arm.representation_std_min

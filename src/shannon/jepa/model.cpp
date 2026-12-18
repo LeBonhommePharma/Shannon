@@ -262,6 +262,39 @@ EvalResult ShannonJepa::evaluate(const FeatureBatch& batch) const {
     return out;
 }
 
+void ShannonJepa::predict_latents(
+    const double* context,
+    const double* condition,
+    std::size_t batch,
+    double* predicted) const {
+    if (batch == 0) return;
+    if (context == nullptr || condition == nullptr || predicted == nullptr) {
+        throw std::invalid_argument("predict_latents: null tensor");
+    }
+    std::vector<double> z_context(batch * kLatentDim, 0.0);
+    std::vector<double> predictor_in(batch * kPredictorIn, 0.0);
+    nets_.context.forward(context, batch, z_context.data());
+    for (std::size_t b = 0; b < batch; ++b) {
+        double* row = predictor_in.data() + b * kPredictorIn;
+        const double* latent = z_context.data() + b * kLatentDim;
+        for (std::size_t d = 0; d < kLatentDim; ++d) row[d] = latent[d];
+        row[kLatentDim] = condition[b * kConditionDim];
+        row[kLatentDim + 1] = condition[b * kConditionDim + 1];
+    }
+    nets_.predictor.forward(predictor_in.data(), batch, predicted);
+}
+
+void ShannonJepa::encode_target_latents(
+    const double* features,
+    std::size_t batch,
+    double* latents) const {
+    if (batch == 0) return;
+    if (features == nullptr || latents == nullptr) {
+        throw std::invalid_argument("encode_target_latents: null tensor");
+    }
+    nets_.target.forward(features, batch, latents);
+}
+
 RepresentationDiagnostics ShannonJepa::encoder_diagnostics(
     const double* features,
     std::size_t batch,

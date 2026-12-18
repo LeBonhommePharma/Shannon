@@ -49,6 +49,16 @@ struct ComplexSample {
     std::vector<Pose> poses;
 };
 
+// One individual in the population. Rank 1 is the lowest CF energy, which is
+// also the largest Boltzmann weight. entropy_contribution_bits is −p log2(p).
+struct PoseLedgerEntry {
+    std::size_t pose_index = 0;
+    double energy = 0.0;
+    double boltzmann_weight = 0.0;
+    double entropy_contribution_bits = 0.0;
+    std::size_t thermodynamic_rank = 0;
+};
+
 struct ThermoQuantities {
     double cf_best = 0.0;
     std::size_t best_pose_index = 0;
@@ -65,6 +75,7 @@ struct ThermoQuantities {
     std::size_t n_contacts = 0;
     double energy_hist[kEnergyHistBins] = {};
     std::vector<double> pose_energies;
+    std::vector<PoseLedgerEntry> ledger;
 };
 
 struct SyntheticConfig {
@@ -89,6 +100,18 @@ struct SyntheticConfig {
     const ComplexSample& sample,
     double temperature_K,
     const shannon::ShannonEnergyMatrix& matrix);
+
+// Per-pose view in the same feature layout as the ensemble target. The bound
+// block carries this individual's CF energy. Entropy-collapse channels carry
+// its ledger row only when mode is ON.
+void encode_pose_view(
+    const ComplexSample& sample,
+    const ThermoQuantities& thermo,
+    const CollapseSnapshot& collapse,
+    EntropyCollapseMode mode,
+    double temperature_K,
+    std::size_t pose_index,
+    double* features);
 
 // features must hold kFeatureDim doubles. target_view selects the bound block.
 void encode_view(

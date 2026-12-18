@@ -66,6 +66,19 @@ public:
 
     [[nodiscard]] EvalResult evaluate(const FeatureBatch& batch) const;
 
+    // Context encoder plus predictor. predicted is batch × kLatentDim.
+    void predict_latents(
+        const double* context,
+        const double* condition,
+        std::size_t batch,
+        double* predicted) const;
+
+    // Target encoder. latents is batch × kLatentDim.
+    void encode_target_latents(
+        const double* features,
+        std::size_t batch,
+        double* latents) const;
+
     // Diagnostics of one encoder on raw features (no predictor).
     [[nodiscard]] RepresentationDiagnostics encoder_diagnostics(
         const double* features,

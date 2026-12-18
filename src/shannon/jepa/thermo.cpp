@@ -168,9 +168,27 @@ ThermoQuantities evaluate_thermodynamics(
         throw std::runtime_error("Boltzmann partition of CF energies is not positive");
     }
     out.delta_h = 0.0;
+    out.ledger.assign(out.n_poses, PoseLedgerEntry{});
     for (std::size_t i = 0; i < out.n_poses; ++i) {
         const double probability = std::exp(logits[i] - max_logit) / partition;
         out.delta_h += probability * out.pose_energies[i];
+        PoseLedgerEntry& row = out.ledger[i];
+        row.pose_index = i;
+        row.energy = out.pose_energies[i];
+        row.boltzmann_weight = probability;
+        if (probability > 0.0) {
+            row.entropy_contribution_bits = -probability * std::log2(probability);
+        }
+    }
+    std::vector<std::size_t> order(out.n_poses);
+    for (std::size_t i = 0; i < out.n_poses; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        if (out.pose_energies[a] < out.pose_energies[b]) return true;
+        if (out.pose_energies[b] < out.pose_energies[a]) return false;
+        return a < b;
+    });
+    for (std::size_t rank = 0; rank < order.size(); ++rank) {
+        out.ledger[order[rank]].thermodynamic_rank = rank + 1;
     }
 
     out.entropy_shift_bits = out.entropy_bits - out.uniform_entropy_bits;
@@ -227,6 +245,37 @@ void encode_view(
     features[kIdxTDeltaS] = thermo.t_delta_s;
     features[kIdxCollapseDelta] = collapse.delta;
     features[kIdxCollapseZ] = scaled_collapse_z(collapse.z_score);
+    features[kIdxCollapsed] = collapse.collapsed ? 1.0 : 0.0;
+}
+
+void encode_pose_view(
+    const ComplexSample& sample,
+    const ThermoQuantities& thermo,
+    const CollapseSnapshot& collapse,
+    EntropyCollapseMode mode,
+    double temperature_K,
+    std::size_t pose_index,
+    double* features) {
+    if (pose_index >= thermo.ledger.size() || pose_index >= sample.poses.size()) {
+        throw std::out_of_range("encode_pose_view: pose index outside the ledger");
+    }
+    encode_view(sample, thermo, collapse, mode, temperature_K, false, features);
+    const PoseLedgerEntry& row = thermo.ledger[pose_index];
+    features[kIdxCfBest] = squash_energy(row.energy);
+    features[kIdxDeltaH] = squash_energy(row.energy);
+    features[kIdxEnergyStd] = 0.0;
+    features[kIdxLogPoses] = std::log1p(1.0);
+    features[kIdxLogContacts] = std::log1p(static_cast<double>(sample.poses[pose_index].contacts.size()));
+    double unit = 0.5 * (1.0 + std::tanh(row.energy / kEnergySquashKcal));
+    if (unit >= 1.0) unit = std::nextafter(1.0, 0.0);
+    if (unit < 0.0) unit = 0.0;
+    const auto bin = static_cast<std::size_t>(unit * static_cast<double>(kEnergyHistBins));
+    features[kIdxEnergyHist + std::min(bin, kEnergyHistBins - 1)] = 1.0;
+    if (mode != EntropyCollapseMode::On) return;
+    features[kIdxEntropyBits] = row.entropy_contribution_bits;
+    features[kIdxTDeltaS] = row.boltzmann_weight;
+    features[kIdxCollapseDelta] = static_cast<double>(row.thermodynamic_rank);
+    features[kIdxCollapseZ] = 0.0;
     features[kIdxCollapsed] = collapse.collapsed ? 1.0 : 0.0;
 }
 

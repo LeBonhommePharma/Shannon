@@ -12,6 +12,7 @@
 // Apache-2.0 © 2026 Le Bonhomme Pharma
 #pragma once
 
+#include "shannon/jepa/ledger.hpp"
 #include "shannon/jepa/model.hpp"
 
 #include <string>
@@ -53,6 +54,7 @@ struct ArmReport {
     std::size_t batch_size = 0;
     std::uint64_t seed = 0;
     bool deterministic_repeat = false;
+    PopulationLedger ledger;
 };
 
 struct AblationReport {

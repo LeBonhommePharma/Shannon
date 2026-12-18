@@ -258,6 +258,7 @@ if(SHANNON_BUILD_JEPA)
     add_library(Shannon_JEPA STATIC
         src/shannon/jepa/linear.cpp
         src/shannon/jepa/thermo.cpp
+        src/shannon/jepa/ledger.cpp
         src/shannon/jepa/model.cpp
         src/shannon/jepa/ablation.cpp
     )

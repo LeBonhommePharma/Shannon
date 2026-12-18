@@ -8,4 +8,5 @@
 #include "shannon/jepa/linear.hpp"
 #include "shannon/jepa/thermo.hpp"
 #include "shannon/jepa/model.hpp"
+#include "shannon/jepa/ledger.hpp"
 #include "shannon/jepa/ablation.hpp"

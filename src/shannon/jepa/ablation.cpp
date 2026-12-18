@@ -166,18 +166,74 @@ ArmReport run_arm(EntropyCollapseMode mode, const AblationConfig& config, const 
     arm.steps = config.steps;
     arm.batch_size = config.batch_size;
     arm.seed = config.seed;
+    arm.ledger = ledger_from_model(
+        model, prepared.samples, prepared.thermo, prepared.collapse, mode, config.temperature_K);
 
     if (config.verify_determinism) {
         ShannonJepa repeat(hyperparams, config.seed);
         train_once(repeat);
         const EvalResult again = repeat.evaluate(batch);
+        const PopulationLedger again_ledger = ledger_from_model(
+            repeat, prepared.samples, prepared.thermo, prepared.collapse, mode, config.temperature_K);
         arm.deterministic_repeat = (again.latent_loss == arm.latent_loss) &&
             (again.variance_penalty == arm.variance_penalty) &&
-            (again.representation.effective_rank == arm.effective_rank);
+            (again.representation.effective_rank == arm.effective_rank) &&
+            (again_ledger.collapse.spearman == arm.ledger.collapse.spearman) &&
+            (again_ledger.alignment.distance_to_boltzmann_centroid ==
+             arm.ledger.alignment.distance_to_boltzmann_centroid) &&
+            (again_ledger.n_high_weight_high_error == arm.ledger.n_high_weight_high_error) &&
+            (again_ledger.n_low_weight_low_error == arm.ledger.n_low_weight_low_error);
     } else {
         arm.deterministic_repeat = true;
     }
     return arm;
+}
+
+void write_alignment_json(std::ostringstream& out, const EnsembleAlignment& alignment, const char* indent) {
+    out << indent << "\"distance_to_boltzmann_centroid\": " << alignment.distance_to_boltzmann_centroid << ",\n"
+        << indent << "\"distance_to_uniform_centroid\": " << alignment.distance_to_uniform_centroid << ",\n"
+        << indent << "\"distance_to_mode\": " << alignment.distance_to_mode << ",\n"
+        << indent << "\"centroid_preference\": " << alignment.centroid_preference << ",\n"
+        << indent << "\"mahalanobis_to_boltzmann\": " << alignment.mahalanobis_to_boltzmann << ",\n"
+        << indent << "\"boltzmann_kernel_mass\": " << alignment.boltzmann_kernel_mass << ",\n"
+        << indent << "\"uniform_kernel_mass\": " << alignment.uniform_kernel_mass << ",\n"
+        << indent << "\"kernel_mass_ratio\": " << alignment.kernel_mass_ratio << ",\n"
+        << indent << "\"log_boltzmann_kernel_mass\": " << alignment.log_boltzmann_kernel_mass << ",\n"
+        << indent << "\"log_uniform_kernel_mass\": " << alignment.log_uniform_kernel_mass << ",\n"
+        << indent << "\"log_boltzmann_density\": " << alignment.log_boltzmann_density;
+}
+
+void write_collapse_json(std::ostringstream& out, const CollapseAlignment& collapse, const char* indent) {
+    out << indent << "\"spearman\": " << collapse.spearman << ",\n"
+        << indent << "\"kendall\": " << collapse.kendall << ",\n"
+        << indent << "\"top_k_recall\": " << collapse.top_k_recall << ",\n"
+        << indent << "\"top_k\": " << collapse.top_k << ",\n"
+        << indent << "\"effective_sample_size_boltzmann\": " << collapse.participation_ratio_boltzmann << ",\n"
+        << indent << "\"participation_ratio_boltzmann\": " << collapse.participation_ratio_boltzmann << ",\n"
+        << indent << "\"effective_sample_size_proximity\": " << collapse.participation_ratio_proximity << ",\n"
+        << indent << "\"participation_ratio_proximity\": " << collapse.participation_ratio_proximity << ",\n"
+        << indent << "\"entropy_boltzmann_bits\": " << collapse.entropy_boltzmann_bits << ",\n"
+        << indent << "\"entropy_proximity_bits\": " << collapse.entropy_proximity_bits << ",\n"
+        << indent << "\"entropy_gap_bits\": " << collapse.entropy_gap_bits << ",\n"
+        << indent << "\"kl_proximity_from_boltzmann\": " << collapse.kl_proximity_from_boltzmann << ",\n"
+        << indent << "\"kl_boltzmann_from_proximity\": " << collapse.kl_boltzmann_from_proximity << ",\n"
+        << indent << "\"js_divergence_bits\": " << collapse.js_divergence_bits << ",\n"
+        << indent << "\"rank_correlation_defined\": "
+        << (collapse.rank_correlation_defined ? "true" : "false");
+}
+
+void write_pose_json(std::ostringstream& out, const PoseDiagnostic& pose) {
+    out << "        {\"complex_index\": " << pose.complex_index
+        << ", \"pose_index\": " << pose.pose_index
+        << ", \"energy\": " << pose.energy
+        << ", \"entropy_contribution_bits\": " << pose.entropy_contribution_bits
+        << ", \"boltzmann_weight\": " << pose.boltzmann_weight
+        << ", \"thermodynamic_rank\": " << pose.thermodynamic_rank
+        << ", \"latent_error\": " << pose.latent_error
+        << ", \"proximity\": " << pose.proximity
+        << ", \"high_weight_high_error\": " << (pose.high_weight_high_error ? "true" : "false")
+        << ", \"low_weight_low_error\": " << (pose.low_weight_low_error ? "true" : "false")
+        << "}";
 }
 
 void write_arm_json(std::ostringstream& out, const ArmReport& arm) {
@@ -202,7 +258,27 @@ void write_arm_json(std::ostringstream& out, const ArmReport& arm) {
         << "      \"steps\": " << arm.steps << ",\n"
         << "      \"batch_size\": " << arm.batch_size << ",\n"
         << "      \"seed\": " << arm.seed << ",\n"
-        << "      \"deterministic_repeat\": " << (arm.deterministic_repeat ? "true" : "false") << "\n"
+        << "      \"deterministic_repeat\": " << (arm.deterministic_repeat ? "true" : "false") << ",\n"
+        << "      \"ledger\": {\n"
+        << "        \"n_complexes\": " << arm.ledger.n_complexes << ",\n"
+        << "        \"n_poses\": " << arm.ledger.n_poses << ",\n"
+        << "        \"n_spearman_defined\": " << arm.ledger.n_spearman_defined << ",\n"
+        << "        \"n_high_weight_high_error\": " << arm.ledger.n_high_weight_high_error << ",\n"
+        << "        \"n_low_weight_low_error\": " << arm.ledger.n_low_weight_low_error << ",\n"
+        << "        \"alignment\": {\n";
+    write_alignment_json(out, arm.ledger.alignment, "          ");
+    out << "\n        },\n"
+        << "        \"collapse\": {\n";
+    write_collapse_json(out, arm.ledger.collapse, "          ");
+    out << "\n        },\n"
+        << "        \"poses\": [\n";
+    for (std::size_t i = 0; i < arm.ledger.poses.size(); ++i) {
+        write_pose_json(out, arm.ledger.poses[i]);
+        if (i + 1 < arm.ledger.poses.size()) out << ",\n";
+        else out << "\n";
+    }
+    out << "        ]\n"
+        << "      }\n"
         << "    }";
 }
 
@@ -253,6 +329,28 @@ std::string ablation_report_json(const AblationReport& report) {
         << "    \"mean_abs_delta_g_gap\": " << report.mean_abs_delta_g_gap << ",\n"
         << "    \"shared_seed\": true,\n"
         << "    \"shared_complexes\": true\n"
+        << "  },\n"
+        << "  \"entropy_collapse_vs_latent_collapse\": {\n"
+        << "    \"on\": {\n";
+    write_alignment_json(out, report.on.ledger.alignment, "      ");
+    out << ",\n";
+    write_collapse_json(out, report.on.ledger.collapse, "      ");
+    out << ",\n"
+        << "      \"n_high_weight_high_error\": " << report.on.ledger.n_high_weight_high_error << ",\n"
+        << "      \"n_low_weight_low_error\": " << report.on.ledger.n_low_weight_low_error << ",\n"
+        << "      \"n_poses\": " << report.on.ledger.n_poses << ",\n"
+        << "      \"n_spearman_defined\": " << report.on.ledger.n_spearman_defined << "\n"
+        << "    },\n"
+        << "    \"off\": {\n";
+    write_alignment_json(out, report.off.ledger.alignment, "      ");
+    out << ",\n";
+    write_collapse_json(out, report.off.ledger.collapse, "      ");
+    out << ",\n"
+        << "      \"n_high_weight_high_error\": " << report.off.ledger.n_high_weight_high_error << ",\n"
+        << "      \"n_low_weight_low_error\": " << report.off.ledger.n_low_weight_low_error << ",\n"
+        << "      \"n_poses\": " << report.off.ledger.n_poses << ",\n"
+        << "      \"n_spearman_defined\": " << report.off.ledger.n_spearman_defined << "\n"
+        << "    }\n"
         << "  }\n"
         << "}\n";
     return out.str();
@@ -270,7 +368,9 @@ std::string ablation_report_text(const AblationReport& report) {
         << " batch_size=" << report.on.batch_size << "\n"
         << "CF-primary: cf_best and ΔH match across arms; "
         << "ΔG = ΔH - TΔS only when entropy collapse is ON.\n"
-        << "latent loss is a latent-space distance (not Cartesian RMSD).\n\n";
+        << "latent loss is a latent-space distance (not Cartesian RMSD).\n"
+        << "Ledger: Shannon entropy collapse versus JEPA latent collapse.\n"
+        << "Mode distance is the next-token baseline (thermodynamic rank 1).\n\n";
 
     auto line = [&](const char* label, const ArmReport& arm) {
         out << label
@@ -291,6 +391,31 @@ std::string ablation_report_text(const AblationReport& report) {
             << "  last_z_score=" << arm.last_z_score
             << "  runtime_ms=" << arm.runtime_ms
             << "  deterministic=" << (arm.deterministic_repeat ? "yes" : "no")
+            << "\n"
+            << "  ledger"
+            << "  dist_boltzmann=" << arm.ledger.alignment.distance_to_boltzmann_centroid
+            << "  dist_uniform=" << arm.ledger.alignment.distance_to_uniform_centroid
+            << "  dist_mode=" << arm.ledger.alignment.distance_to_mode
+            << "  mahalanobis=" << arm.ledger.alignment.mahalanobis_to_boltzmann
+            << "  kernel_mass_boltzmann=" << arm.ledger.alignment.boltzmann_kernel_mass
+            << "  kernel_mass_uniform=" << arm.ledger.alignment.uniform_kernel_mass
+            << "  kernel_mass_ratio=" << arm.ledger.alignment.kernel_mass_ratio
+            << "  log_kernel_boltzmann=" << arm.ledger.alignment.log_boltzmann_kernel_mass
+            << "  log_kernel_uniform=" << arm.ledger.alignment.log_uniform_kernel_mass
+            << "  spearman=" << arm.ledger.collapse.spearman
+            << "  kendall=" << arm.ledger.collapse.kendall
+            << "  top_k_recall=" << arm.ledger.collapse.top_k_recall
+            << "  ess_boltzmann=" << arm.ledger.collapse.participation_ratio_boltzmann
+            << "  ess_proximity=" << arm.ledger.collapse.participation_ratio_proximity
+            << "  H_boltzmann=" << arm.ledger.collapse.entropy_boltzmann_bits
+            << "  H_proximity=" << arm.ledger.collapse.entropy_proximity_bits
+            << "  entropy_gap=" << arm.ledger.collapse.entropy_gap_bits
+            << "  kl_q_p=" << arm.ledger.collapse.kl_proximity_from_boltzmann
+            << "  kl_p_q=" << arm.ledger.collapse.kl_boltzmann_from_proximity
+            << "  js=" << arm.ledger.collapse.js_divergence_bits
+            << "  high_weight_high_error=" << arm.ledger.n_high_weight_high_error
+            << "  low_weight_low_error=" << arm.ledger.n_low_weight_low_error
+            << "  n_poses=" << arm.ledger.n_poses
             << "\n";
     };
     line("entropy_collapse=ON ", report.on);

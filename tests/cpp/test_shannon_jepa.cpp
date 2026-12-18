@@ -214,6 +214,16 @@ TEST(JepaThermo, UniformAndPeakedEnsemblesObeyCfPrimaryHierarchy) {
     EXPECT_NEAR(flat.uniform_entropy_bits, 6.0, 1e-15);
     EXPECT_NEAR(flat.entropy_shift_bits, 0.0, 1e-10);
     EXPECT_NEAR(flat.delta_h, flat.cf_best, 1e-9);
+    ASSERT_EQ(flat.ledger.size(), flat.n_poses);
+    double weight_sum = 0.0;
+    double contribution_sum = 0.0;
+    for (const PoseLedgerEntry& row : flat.ledger) {
+        weight_sum += row.boltzmann_weight;
+        contribution_sum += row.entropy_contribution_bits;
+    }
+    EXPECT_NEAR(weight_sum, 1.0, 1e-12);
+    EXPECT_NEAR(contribution_sum, flat.entropy_bits, 1e-8);
+    EXPECT_EQ(flat.ledger[flat.best_pose_index].thermodynamic_rank, 1u);
     EXPECT_NEAR(flat.t_delta_s, 0.0, 1e-10);
     EXPECT_DOUBLE_EQ(flat.delta_g_without_entropy, flat.delta_h);
     EXPECT_NEAR(flat.delta_g_with_entropy, flat.delta_h, 1e-10);
@@ -235,6 +245,17 @@ TEST(JepaThermo, UniformAndPeakedEnsemblesObeyCfPrimaryHierarchy) {
     EXPECT_DOUBLE_EQ(peaked.delta_g_without_entropy, peaked.delta_h);
     EXPECT_DOUBLE_EQ(peaked.delta_g_with_entropy, peaked.delta_h - peaked.t_delta_s);
     EXPECT_EQ(peaked.best_pose_index, 0u);
+    ASSERT_EQ(peaked.ledger.size(), peaked.n_poses);
+    EXPECT_EQ(peaked.ledger[0].thermodynamic_rank, 1u);
+    EXPECT_GT(peaked.ledger[0].boltzmann_weight, peaked.ledger[1].boltzmann_weight);
+    double peaked_weight = 0.0;
+    double peaked_contribution = 0.0;
+    for (const PoseLedgerEntry& row : peaked.ledger) {
+        peaked_weight += row.boltzmann_weight;
+        peaked_contribution += row.entropy_contribution_bits;
+    }
+    EXPECT_NEAR(peaked_weight, 1.0, 1e-12);
+    EXPECT_NEAR(peaked_contribution, peaked.entropy_bits, 1e-6);
     double cf_min = peaked.pose_energies[0];
     for (double energy : peaked.pose_energies) cf_min = std::min(cf_min, energy);
     EXPECT_DOUBLE_EQ(peaked.cf_best, cf_min);
@@ -603,6 +624,25 @@ TEST(JepaAblation, OnAndOffShareInputsAndDifferInDeltaG) {
     EXPECT_DOUBLE_EQ(report.on.cf_best, report.off.cf_best);
     EXPECT_DOUBLE_EQ(report.on.delta_h, report.off.delta_h);
     EXPECT_GT(std::abs(report.on.latent_loss - report.off.latent_loss), 0.0);
+    EXPECT_EQ(report.on.ledger.n_poses, config.n_samples * config.n_poses);
+    EXPECT_EQ(report.off.ledger.n_poses, report.on.ledger.n_poses);
+    EXPECT_EQ(report.on.ledger.poses.size(), report.on.ledger.n_poses);
+    EXPECT_GT(report.on.ledger.n_spearman_defined, 0u);
+    EXPECT_GE(report.on.ledger.collapse.spearman, -1.0);
+    EXPECT_LE(report.on.ledger.collapse.spearman, 1.0);
+    EXPECT_GE(report.on.ledger.collapse.js_divergence_bits, 0.0);
+    EXPECT_GE(report.off.ledger.collapse.js_divergence_bits, 0.0);
+    EXPECT_GE(report.on.ledger.alignment.mahalanobis_to_boltzmann, 0.0);
+    for (std::size_t i = 0; i < report.on.ledger.poses.size(); ++i) {
+        EXPECT_DOUBLE_EQ(report.on.ledger.poses[i].energy, report.off.ledger.poses[i].energy);
+        EXPECT_DOUBLE_EQ(
+            report.on.ledger.poses[i].boltzmann_weight, report.off.ledger.poses[i].boltzmann_weight);
+        EXPECT_DOUBLE_EQ(
+            report.on.ledger.poses[i].entropy_contribution_bits,
+            report.off.ledger.poses[i].entropy_contribution_bits);
+        EXPECT_EQ(
+            report.on.ledger.poses[i].thermodynamic_rank, report.off.ledger.poses[i].thermodynamic_rank);
+    }
     EXPECT_GT(report.on.runtime_ms, 0.0);
     EXPECT_GT(report.off.runtime_ms, 0.0);
 
@@ -634,10 +674,105 @@ TEST(JepaAblation, OnAndOffShareInputsAndDifferInDeltaG) {
     EXPECT_NE(json.find("representation_variance"), std::string::npos);
     EXPECT_NE(json.find("collapse_event_fraction"), std::string::npos);
     EXPECT_NE(json.find("runtime_ms"), std::string::npos);
+    EXPECT_NE(json.find("entropy_collapse_vs_latent_collapse"), std::string::npos);
+    EXPECT_NE(json.find("\"spearman\""), std::string::npos);
+    EXPECT_NE(json.find("high_weight_high_error"), std::string::npos);
+    EXPECT_NE(json.find("low_weight_low_error"), std::string::npos);
+    EXPECT_NE(json.find("mahalanobis_to_boltzmann"), std::string::npos);
+    EXPECT_NE(json.find("thermodynamic_rank"), std::string::npos);
     EXPECT_NE(json.find("cf_matrix_source"), std::string::npos);
     EXPECT_FALSE(report.cf_matrix_source.empty());
     const std::string text = ablation_report_text(report);
     EXPECT_NE(text.find("ΔG = ΔH - TΔS"), std::string::npos);
+    EXPECT_NE(text.find("dist_boltzmann="), std::string::npos);
+}
+
+TEST(JepaLedger, RankCorrelationKlAndMahalanobis) {
+    const std::vector<double> ascending{1.0, 2.0, 3.0, 4.0};
+    const std::vector<double> reversed{4.0, 3.0, 2.0, 1.0};
+    EXPECT_NEAR(spearman_correlation(ascending, ascending), 1.0, 1e-12);
+    EXPECT_NEAR(spearman_correlation(ascending, reversed), -1.0, 1e-12);
+    EXPECT_NEAR(kendall_tau_b(ascending, ascending), 1.0, 1e-12);
+    EXPECT_NEAR(kendall_tau_b(ascending, reversed), -1.0, 1e-12);
+    EXPECT_NEAR(
+        spearman_correlation(std::vector<double>{1.0, 1.0, 1.0}, std::vector<double>{4.0, 5.0, 6.0}),
+        0.0,
+        1e-15);
+
+    const std::vector<double> uniform{0.25, 0.25, 0.25, 0.25};
+    EXPECT_NEAR(participation_ratio(uniform), 4.0, 1e-12);
+    EXPECT_NEAR(shannon_entropy_bits(std::vector<double>{0.5, 0.5}), 1.0, 1e-12);
+    EXPECT_NEAR(kl_divergence_bits(uniform, uniform), 0.0, 1e-15);
+    EXPECT_NEAR(js_divergence_bits(uniform, uniform), 0.0, 1e-15);
+    const std::vector<double> peaked{0.9, 0.1};
+    const std::vector<double> flipped{0.1, 0.9};
+    EXPECT_NEAR(kl_divergence_bits(flipped, peaked), 2.5359400011538496, 1e-12);
+    EXPECT_TRUE(std::isinf(kl_divergence_bits(std::vector<double>{0.0, 1.0}, std::vector<double>{1.0, 0.0})));
+
+    const double covariance[] = {2.0, 1.0, 1.0, 2.0};
+    const double delta[] = {1.0, 0.0};
+    const double origin[] = {0.0, 0.0};
+    EXPECT_NEAR(mahalanobis_distance(covariance, delta, 2, 0.0), std::sqrt(2.0 / 3.0), 1e-12);
+    EXPECT_NEAR(mahalanobis_distance(covariance, origin, 2, 0.0), 0.0, 1e-12);
+}
+
+TEST(JepaLedger, AlignmentFlagsAndModeBaseline) {
+    const double latents[] = {
+        0.0, 0.0,
+        2.0, 0.0,
+    };
+    const double predicted[] = {1.5, 0.0};
+    std::vector<PoseLedgerEntry> ledger(2);
+    ledger[0].pose_index = 0;
+    ledger[0].energy = -1.0;
+    ledger[0].boltzmann_weight = 0.25;
+    ledger[0].entropy_contribution_bits = 0.5;
+    ledger[0].thermodynamic_rank = 2;
+    ledger[1].pose_index = 1;
+    ledger[1].energy = -4.0;
+    ledger[1].boltzmann_weight = 0.75;
+    ledger[1].entropy_contribution_bits = 0.3;
+    ledger[1].thermodynamic_rank = 1;
+    const ComplexLedger result = analyze_pose_population(predicted, latents, 2, 2, ledger, 7);
+    EXPECT_NEAR(result.alignment.distance_to_boltzmann_centroid, 0.0, 1e-12);
+    EXPECT_NEAR(result.alignment.distance_to_uniform_centroid, 0.5, 1e-12);
+    EXPECT_NEAR(result.alignment.distance_to_mode, 0.5, 1e-12);
+    EXPECT_NEAR(result.alignment.centroid_preference, 0.5, 1e-12);
+
+    const double identical[] = {0.0, 0.0};
+    const double far[] = {100.0};
+    std::vector<PoseLedgerEntry> tight = ledger;
+    const ComplexLedger far_cloud = analyze_pose_population(far, identical, 2, 1, tight, 0);
+    EXPECT_NEAR(far_cloud.alignment.kernel_mass_ratio, 1.0, 1e-12);
+    EXPECT_LT(far_cloud.alignment.log_boltzmann_kernel_mass, -1000.0);
+    EXPECT_EQ(result.poses.size(), 2u);
+    EXPECT_EQ(result.poses[0].complex_index, 7u);
+
+    const double population[] = {10.0, 3.0, 2.0, 0.0};
+    const double at_worst[] = {0.0};
+    std::vector<PoseLedgerEntry> four(4);
+    const double weights[] = {0.7, 0.2, 0.05, 0.05};
+    const double energies[] = {-10.0, -2.0, 1.0, 4.0};
+    for (std::size_t i = 0; i < 4; ++i) {
+        four[i].pose_index = i;
+        four[i].energy = energies[i];
+        four[i].boltzmann_weight = weights[i];
+        four[i].entropy_contribution_bits = 0.1;
+        four[i].thermodynamic_rank = i + 1;
+    }
+    const ComplexLedger flags = analyze_pose_population(at_worst, population, 4, 1, four, 0);
+    EXPECT_TRUE(flags.poses[0].high_weight_high_error);
+    EXPECT_TRUE(flags.poses[3].low_weight_low_error);
+    EXPECT_EQ(flags.n_high_weight_high_error, 1u);
+    EXPECT_GE(flags.n_low_weight_low_error, 1u);
+    EXPECT_LT(flags.collapse.spearman, 0.0);
+    EXPECT_NEAR(flags.collapse.top_k_recall, 0.0, 1e-15);
+
+    const double at_best[] = {10.0};
+    const ComplexLedger matched = analyze_pose_population(at_best, population, 4, 1, four, 0);
+    EXPECT_NEAR(matched.collapse.top_k_recall, 1.0, 1e-15);
+    EXPECT_GT(matched.collapse.spearman, 0.0);
+    EXPECT_FALSE(matched.poses[0].high_weight_high_error);
 }
 
 TEST(JepaCli, LossKindParserRejectsPoseReconstruction) {

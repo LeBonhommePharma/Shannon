@@ -12,6 +12,7 @@
 
 #include "shannon/config.hpp"
 #include "shannon/cxx26.hpp"
+#include "shannon/simd_exp.hpp"  // simd::detail::kExpFlush
 
 #include <cmath>
 #include <cstddef>
@@ -101,7 +102,13 @@ template <typename Traits>
     for (; i < n; ++i) {
         const double shifted = w[i] - max_w;
         if (!std::isfinite(shifted)) continue;
-        const double ev = std::exp(shifted);
+        // Reproduce the vector body's saturation exactly: simd_exp flushes
+        // x < kExpFlush to +0.0, so the tail must too, or the same element
+        // contributes in the tail and not in the body. Measured divergence on
+        // n=9 logits {0, -709 x8}: scalar 9.957e-305 vs AVX2 1.245e-305 (8x).
+        const double ev = (shifted < simd::detail::kExpFlush)
+                              ? 0.0
+                              : std::exp(shifted);
         Z += ev;
         ws += shifted * ev;
     }

@@ -64,6 +64,15 @@ inline constexpr double kT0  = 1.0;                     // 1/0!
 // huge garbage instead of 0 (observed at x=-1420 and x=-2000 on AVX2 — a
 // masked-vocab logit spread can legitimately produce such inputs).
 inline constexpr double kExpFlush = -708.0;
+// Overflow threshold: ln(DBL_MAX). Above it exp(x) is not representable, and the
+// 2^n exponent-bit trick is also out of range: n1+1023 overflows the 11-bit
+// exponent field for x > ~1419.56 and spills into the sign bit, so without this
+// clamp the kernel returns -NaN, +0.0, or a *finite* value up to 1.2e308 instead
+// of +Inf (measured, AVX2: 1420 -> -nan, 1500 -> 0, 2148.5 -> 1.16e-300,
+// 190931 -> 1.04e308, 1e300 -> -inf, +inf -> -nan). configurational_entropy
+// never feeds a positive argument here, but entropy_from_logprobs passes raw
+// logprobs through unmasked, so a malformed positive logprob reaches this path.
+inline constexpr double kExpOverflow = 709.782712893384;  // ln(DBL_MAX)
 }  // namespace detail
 
 // ─── NEON (float64x2_t) ───────────────────────────────────────────────────────
@@ -111,9 +120,14 @@ inline constexpr double kExpFlush = -708.0;
                                   shannon_pow2_half_neon(n2));
     float64x2_t res = vmulq_f64(p, scale);
 
-    // Saturate: lanes with x < kExpFlush return exactly +0.0 (see detail note).
+    // Saturate both ends: x < kExpFlush -> exactly +0.0; x > kExpOverflow -> +Inf;
+    // NaN -> NaN (see the kExpFlush / kExpOverflow notes).
     uint64x2_t keep = vcgeq_f64(x, vdupq_n_f64(kExpFlush));
-    return vreinterpretq_f64_u64(vandq_u64(keep, vreinterpretq_u64_f64(res)));
+    res = vreinterpretq_f64_u64(vandq_u64(keep, vreinterpretq_u64_f64(res)));
+    res = vbslq_f64(vcgtq_f64(x, vdupq_n_f64(kExpOverflow)),
+                    vdupq_n_f64(__builtin_inf()), res);
+    // x != x selects the NaN input itself, preserving its payload.
+    return vbslq_f64(vceqq_f64(x, x), res, x);
 }
 
 #endif  // NEON
@@ -161,9 +175,13 @@ inline constexpr double kExpFlush = -708.0;
                                   shannon_pow2_half_avx2(n2));
     __m256d res = _mm256_mul_pd(p, scale);
 
-    // Saturate: lanes with x < kExpFlush return exactly +0.0 (see detail note).
-    return _mm256_and_pd(res,
+    // Saturate both ends: x < kExpFlush -> exactly +0.0; x > kExpOverflow -> +Inf;
+    // NaN -> NaN (see the kExpFlush / kExpOverflow notes).
+    res = _mm256_and_pd(res,
         _mm256_cmp_pd(x, _mm256_set1_pd(kExpFlush), _CMP_GE_OQ));
+    res = _mm256_blendv_pd(res, _mm256_set1_pd(__builtin_inf()),
+        _mm256_cmp_pd(x, _mm256_set1_pd(kExpOverflow), _CMP_GT_OQ));
+    return _mm256_blendv_pd(res, x, _mm256_cmp_pd(x, x, _CMP_UNORD_Q));
 }
 
 #endif  // __AVX2__
@@ -206,9 +224,14 @@ inline constexpr double kExpFlush = -708.0;
                                   shannon_pow2_half_avx512(n2));
     __m512d res = _mm512_mul_pd(p, scale);
 
-    // Saturate: lanes with x < kExpFlush return exactly +0.0 (see detail note).
-    __mmask8 keep = _mm512_cmp_pd_mask(x, _mm512_set1_pd(kExpFlush), _CMP_GE_OQ);
-    return _mm512_maskz_mov_pd(keep, res);
+    // Saturate both ends: x < kExpFlush -> exactly +0.0; x > kExpOverflow -> +Inf;
+    // NaN -> NaN (see the kExpFlush / kExpOverflow notes).
+    const __mmask8 keep = _mm512_cmp_pd_mask(x, _mm512_set1_pd(kExpFlush), _CMP_GE_OQ);
+    res = _mm512_maskz_mov_pd(keep, res);
+    const __mmask8 over = _mm512_cmp_pd_mask(x, _mm512_set1_pd(kExpOverflow), _CMP_GT_OQ);
+    res = _mm512_mask_mov_pd(res, over, _mm512_set1_pd(__builtin_inf()));
+    const __mmask8 nan = _mm512_cmp_pd_mask(x, x, _CMP_UNORD_Q);
+    return _mm512_mask_mov_pd(res, nan, x);
 }
 
 #endif  // __AVX512F__

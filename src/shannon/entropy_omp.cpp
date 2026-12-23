@@ -6,6 +6,7 @@
 #include "shannon/entropy.hpp"
 #include "shannon/entropy_algorithm.hpp"
 #include "shannon/config.hpp"
+#include "shannon/simd_exp.hpp"  // simd::detail::kExpFlush
 
 #include <algorithm>
 #include <cmath>
@@ -33,13 +34,19 @@ double configurational_entropy_omp(std::span<const double> weights) noexcept {
     for (std::size_t i = 0; i < n; ++i) {
         const double shifted = w[i] - max_w;
         if (std::isfinite(shifted)) {
-            const double ev = std::exp(shifted);
+            // Saturate like simd_exp.hpp so this backend agrees with the
+            // templated ones element-for-element.
+            const double ev = (shifted < simd::detail::kExpFlush)
+                                  ? 0.0
+                                  : std::exp(shifted);
             Z += ev;
             ws += shifted * ev;
         }
     }
 
-    if (Z <= 0.0) return 0.0;
+    // NaN is not <= 0: use !(Z > 0.0) so NaN takes the same fail-closed
+    // branch as entropy_algorithm.hpp rather than relying on fmax(0, NaN).
+    if (!(Z > 0.0)) return 0.0;
     return std::fmax(0.0, std::log2(Z) - (ws / (Z * kLn2)));
 }
 

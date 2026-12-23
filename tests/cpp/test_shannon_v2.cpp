@@ -1459,6 +1459,199 @@ TEST(Handrail, SustainedThresholdOne) {
     EXPECT_EQ(engine.escalated_actions(), 1);
 }
 
+// ─── Handrail escalation-ladder regressions ─────────────────────────────────
+//
+// These four fail on 9440eb8 and earlier. Each pins one measured defect.
+
+// One global cooldown stamp meant the first-collapse ALERT consumed the window
+// and the sustained KILL it precedes returned early. With the repo's own
+// default cooldown of 5 s, no token stream faster than one token per 5 s could
+// ever reach the second rung. Measured on 9440eb8: escalated_actions() == 1.
+TEST(Handrail, SustainedKillFiresDespiteTheFirstCollapseAlert) {
+    HandrailConfig cfg;
+    cfg.on_first_collapse = HandrailAction::ALERT;
+    cfg.on_sustained_collapse = HandrailAction::KILL;
+    cfg.sustained_threshold = 3;
+    cfg.log_path = "/dev/null";
+    cfg.monitored_pid = static_cast<pid_t>(999999999);
+    cfg.cooldown_seconds = 5.0;  // the shipped default
+
+    HandrailEngine engine(std::move(cfg));
+
+    CollapseResult r{
+        .entropy = 1.0, .window_mean = 8.0, .window_std = 1.0,
+        .delta = -7.0, .z_score = -7.0, .collapsed = true,
+        .expanded = false, .oscillating = false,
+        .event = EntropyEvent::COLLAPSE,
+        .token_index = 0, .used_backend = Backend::SCALAR,
+    };
+
+    engine.evaluate(r);
+    engine.evaluate(r);
+    engine.evaluate(r);
+
+    EXPECT_EQ(engine.total_collapses(), 3);
+    // ALERT on the first, KILL on the third. Two different action kinds, so
+    // two different cooldown windows.
+    EXPECT_EQ(engine.escalated_actions(), 2);
+}
+
+// The same kind is still rate-limited: a second ALERT inside the window must
+// not fire. This is the half of the old behaviour that was correct.
+TEST(Handrail, SameActionKindStaysRateLimited) {
+    HandrailConfig cfg;
+    cfg.on_first_collapse = HandrailAction::ALERT;
+    cfg.on_sustained_collapse = HandrailAction::LOG_ONLY;
+    cfg.on_expansion = HandrailAction::ALERT;
+    cfg.sustained_threshold = 99;
+    cfg.log_path = "/dev/null";
+    cfg.monitored_pid = static_cast<pid_t>(999999999);
+    cfg.cooldown_seconds = 60.0;
+
+    HandrailEngine engine(std::move(cfg));
+
+    CollapseResult collapsed{
+        .entropy = 1.0, .window_mean = 8.0, .window_std = 1.0,
+        .delta = -7.0, .z_score = -7.0, .collapsed = true,
+        .expanded = false, .oscillating = false,
+        .event = EntropyEvent::COLLAPSE,
+        .token_index = 0, .used_backend = Backend::SCALAR,
+    };
+    CollapseResult expanded{
+        .entropy = 15.0, .window_mean = 8.0, .window_std = 1.0,
+        .delta = 7.0, .z_score = 7.0, .collapsed = false,
+        .expanded = true, .oscillating = false,
+        .event = EntropyEvent::EXPANSION,
+        .token_index = 1, .used_backend = Backend::SCALAR,
+    };
+
+    engine.evaluate(collapsed);  // ALERT fires, claims the ALERT window
+    engine.evaluate(expanded);   // also ALERT, inside the window: suppressed
+    engine.evaluate(collapsed);  // run reset by the expansion, ALERT again:
+                                 // still inside the window, suppressed
+
+    EXPECT_EQ(engine.escalated_actions(), 1);
+}
+
+// collapse_detector.cpp latches .collapsed from the threshold verdict before
+// relabelling .event to OSCILLATION, so both flags can be set at once. The old
+// if/else-if chain tested .oscillating first, so every collapse inside an
+// alternating stretch was dropped from the count and reset the run length.
+// Measured on 9440eb8 with four such results: total_collapses() == 0.
+TEST(Handrail, CollapseInsideAnOscillatingStretchStillCounts) {
+    HandrailConfig cfg;
+    cfg.on_first_collapse = HandrailAction::LOG_ONLY;
+    cfg.on_sustained_collapse = HandrailAction::LOG_ONLY;
+    cfg.on_oscillation = HandrailAction::LOG_ONLY;
+    cfg.log_path = "/dev/null";
+
+    HandrailEngine engine(std::move(cfg));
+
+    CollapseResult both{
+        .entropy = 1.0, .window_mean = 8.0, .window_std = 1.0,
+        .delta = -7.0, .z_score = -7.0, .collapsed = true,
+        .expanded = false, .oscillating = true,
+        .event = EntropyEvent::OSCILLATION,
+        .token_index = 0, .used_backend = Backend::SCALAR,
+    };
+
+    for (int i = 0; i < 4; ++i) engine.evaluate(both);
+
+    EXPECT_EQ(engine.total_collapses(), 4);
+    EXPECT_EQ(engine.total_oscillations(), 4);
+}
+
+// And the run length survives the oscillation label, so the sustained rung is
+// reachable for exactly the alternating pattern the ladder exists to catch.
+TEST(Handrail, OscillationLabelDoesNotResetTheCollapseRun) {
+    HandrailConfig cfg;
+    cfg.on_first_collapse = HandrailAction::ALERT;
+    cfg.on_sustained_collapse = HandrailAction::KILL;
+    cfg.on_oscillation = HandrailAction::LOG_ONLY;
+    cfg.sustained_threshold = 3;
+    cfg.log_path = "/dev/null";
+    cfg.monitored_pid = static_cast<pid_t>(999999999);
+    cfg.cooldown_seconds = 0.0;
+
+    HandrailEngine engine(std::move(cfg));
+
+    CollapseResult both{
+        .entropy = 1.0, .window_mean = 8.0, .window_std = 1.0,
+        .delta = -7.0, .z_score = -7.0, .collapsed = true,
+        .expanded = false, .oscillating = true,
+        .event = EntropyEvent::OSCILLATION,
+        .token_index = 0, .used_backend = Backend::SCALAR,
+    };
+
+    engine.evaluate(both);
+    engine.evaluate(both);
+    engine.evaluate(both);
+
+    EXPECT_EQ(engine.total_collapses(), 3);
+    EXPECT_EQ(engine.escalated_actions(), 2);  // ALERT then KILL
+}
+
+// HandrailAction::CALLBACK was a bare `break`: a configured callback failsafe
+// did nothing, silently, while still consuming its cooldown window. Measured on
+// 9440eb8: escalated_actions() == 0 and no way to register a handler at all.
+TEST(Handrail, CallbackActionInvokesTheRegisteredCallback) {
+    HandrailConfig cfg;
+    cfg.on_first_collapse = HandrailAction::CALLBACK;
+    cfg.on_sustained_collapse = HandrailAction::LOG_ONLY;
+    cfg.sustained_threshold = 99;
+    cfg.log_path = "/dev/null";
+    cfg.cooldown_seconds = 0.0;
+
+    HandrailEngine engine(std::move(cfg));
+
+    int calls = 0;
+    double seen_entropy = -1.0;
+    engine.set_callback([&](const CollapseResult& r) {
+        ++calls;
+        seen_entropy = r.entropy;
+    });
+
+    CollapseResult r{
+        .entropy = 1.25, .window_mean = 8.0, .window_std = 1.0,
+        .delta = -7.0, .z_score = -7.0, .collapsed = true,
+        .expanded = false, .oscillating = false,
+        .event = EntropyEvent::COLLAPSE,
+        .token_index = 7, .used_backend = Backend::SCALAR,
+    };
+
+    engine.evaluate(r);
+
+    EXPECT_EQ(calls, 1);
+    EXPECT_DOUBLE_EQ(seen_entropy, 1.25);
+    EXPECT_EQ(engine.escalated_actions(), 1);
+}
+
+// With no handler registered, CALLBACK is a no-op and must not be counted as an
+// escalation, so a misconfigured engine does not read as a firing failsafe.
+TEST(Handrail, CallbackWithoutAHandlerDoesNotCountAsEscalation) {
+    HandrailConfig cfg;
+    cfg.on_first_collapse = HandrailAction::CALLBACK;
+    cfg.on_sustained_collapse = HandrailAction::LOG_ONLY;
+    cfg.sustained_threshold = 99;
+    cfg.log_path = "/dev/null";
+    cfg.cooldown_seconds = 0.0;
+
+    HandrailEngine engine(std::move(cfg));
+
+    CollapseResult r{
+        .entropy = 1.0, .window_mean = 8.0, .window_std = 1.0,
+        .delta = -7.0, .z_score = -7.0, .collapsed = true,
+        .expanded = false, .oscillating = false,
+        .event = EntropyEvent::COLLAPSE,
+        .token_index = 0, .used_backend = Backend::SCALAR,
+    };
+
+    engine.evaluate(r);
+
+    EXPECT_EQ(engine.total_collapses(), 1);
+    EXPECT_EQ(engine.escalated_actions(), 0);
+}
+
 TEST(Handrail, SustainedThresholdTwo) {
     HandrailConfig cfg;
     cfg.on_first_collapse = HandrailAction::LOG_ONLY;

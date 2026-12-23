@@ -15,8 +15,10 @@
 
 #include "shannon/types.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -28,6 +30,13 @@ public:
 
     void evaluate(const CollapseResult& result);
     void reset();
+
+    // Install the function HandrailAction::CALLBACK invokes. Without one, a
+    // configured CALLBACK action was a silent no-op: the switch arm was a bare
+    // `break` with nothing to call, so a failsafe the operator had configured
+    // did nothing while still consuming the cooldown window.
+    using Callback = std::function<void(const CollapseResult&)>;
+    void set_callback(Callback cb);
 
     int total_collapses()    const;
     int total_expansions()   const;
@@ -42,10 +51,20 @@ private:
     std::atomic<int> total_oscillations_{0};
     std::atomic<int> escalated_{0};
     mutable std::mutex action_mutex_;
-    std::chrono::steady_clock::time_point last_action_time_;
+    // One cooldown stamp per action kind, not one global stamp. With a single
+    // stamp the first-collapse ALERT consumed the window and the
+    // sustained-collapse KILL it was meant to precede hit !cooldown_ok() and
+    // returned, so at any token rate above 1/cooldown the escalation ladder
+    // could not reach its second rung.
+    static constexpr std::size_t kActionKinds = 7;
+    std::array<std::chrono::steady_clock::time_point, kActionKinds>
+        last_action_time_by_kind_;
+    Callback callback_;
 
     void execute_action(HandrailAction action, const CollapseResult& result);
-    bool cooldown_ok() const;
+    // Tests and stamps under one lock hold. Split test-then-stamp let two
+    // threads both pass the check and both fire a KILL.
+    bool claim_cooldown(HandrailAction action);
     void log_event(const char* event_type, const CollapseResult& result);
     void send_signal(int sig, std::optional<pid_t> pid);
     void fire_webhook(const std::string& url, const CollapseResult& result);

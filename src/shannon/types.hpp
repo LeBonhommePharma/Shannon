@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <version>
 #if defined(__cpp_lib_expected)
@@ -191,7 +192,16 @@ struct CollapseResult {
                                        // `delta` is a true drop against history
     double      window_std  = 0.0;     // std-dev over that same baseline
     double      delta       = 0.0;     // entropy - window_mean (negative = collapse)
-    double      z_score     = 0.0;     // standardised score (delta / std)
+    // Absent when the baseline had no spread. With zero prior variance there is
+    // no finite answer to "how unusual is this token", and any number there --
+    // 0.0 most of all -- reads as an ordinary score for an arbitrarily large
+    // drop. NaN was the other candidate and is worse: loud in arithmetic but
+    // silent in comparison, so `z_score < threshold` would be false and the
+    // alarm would vanish. An absent value will not compare, will not average
+    // into a window, and serialises as null rather than as a number.
+    // Check has_value() before dereferencing. `.collapsed` and `.delta` are
+    // always present and are what fires the handrail.
+    std::optional<double> z_score{};    // standardised score (delta / window_std)
     bool        collapsed   = false;   // true if delta < collapse_threshold
     bool        expanded    = false;   // true if delta > expansion_threshold
     bool        oscillating = false;   // true if rapid collapse/expand alternation
@@ -199,6 +209,16 @@ struct CollapseResult {
     std::size_t token_index = 0;       // 0-based token counter
     Backend     used_backend = Backend::SCALAR;  // which backend computed entropy
 };
+
+// Render z_score for a human-readable line: four decimals, or "undefined" when
+// the baseline had no spread. Shared so the handrail and the terminal agent
+// cannot drift into printing it two different ways.
+[[nodiscard]] inline std::string format_z_score(const std::optional<double>& z) {
+    if (!z.has_value()) return "undefined";
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.4f", *z);
+    return std::string(buf);
+}
 
 // Owned callbacks are move-only on C++23 (no type-erasure copy on the hot
 // path). std::function remains the C++20 hatch alias so packagers on

@@ -67,7 +67,7 @@ def _on_collapse(result: CollapseResult) -> None:
     print(
         f"\033[91m[COLLAPSE]\033[0m token={result.token_index} "
         f"H={result.entropy:.3f} bits  delta={result.delta:.3f}  "
-        f"z={result.z_score:.2f}",
+        f"z={result.z_score:.2f}" if result.z_score is not None else "z=undefined",
         file=sys.stderr,
     )
 

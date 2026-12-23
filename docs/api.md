@@ -70,10 +70,20 @@ enum class HandrailAction {
 ```cpp
 struct CollapseResult {
     double entropy;          // H in bits
-    double window_mean;      // mean of sliding window
-    double window_std;       // population stddev of window
+    double window_mean;      // mean of the window BEFORE this token; excludes
+                             // `entropy` itself, so delta is a true drop
+    double window_std;       // SAMPLE (n-1) stddev over that same baseline.
+                             // This line read "population stddev" and was
+                             // wrong before the baseline changed too: the
+                             // kernel has always divided by count-1, which
+                             // CollapseDetector.VarianceMatchesReference pins.
+                             // shannon::v1 is the one that uses population.
     double delta;            // H - window_mean
-    double z_score;          // delta / window_std
+    std::optional<double> z_score;  // delta / window_std; ABSENT when the
+                                    // baseline had no spread. Check
+                                    // has_value() before dereferencing;
+                                    // serialises as null in handrail JSON,
+                                    // and the Python tier reports None.
     bool   collapsed;        // delta < threshold && window full
     std::size_t token_index; // 0-based token counter
     Backend used_backend;    // backend that computed entropy

@@ -1317,7 +1317,9 @@ TEST(CollapseDetector, VarianceZeroOnConstantInput) {
         auto r = det.push_entropy(5.0);
         if (i >= 3) {
             EXPECT_NEAR(r.window_std, 0.0, 1e-15);
-            EXPECT_EQ(r.z_score, 0.0);
+            // Constant input leaves the baseline with no spread, so z is absent
+            // rather than 0.0. This is the case the sentinel exists for.
+            EXPECT_FALSE(r.z_score.has_value());
         }
     }
 }
@@ -1363,18 +1365,18 @@ TEST(CollapseDetector, CollapseOnAbruptDrop) {
     EXPECT_TRUE(r.collapsed);
     EXPECT_LT(r.delta, -2.0);
 
-    // z_score reads 0.0 here, and this test asserted < -1.0 before the baseline
+    // z_score is ABSENT here, and this test asserted < -1.0 before the baseline
     // stopped including the token being judged. On a PERFECTLY FLAT baseline the
-    // prior variance is zero, so how unusual h is has no finite answer; the
-    // guard at `stddev > 1e-12` returns 0.0. The old reading was not a z-score
-    // either -- the variance was non-zero only because the collapsing sample had
-    // been folded into the distribution it was being measured against.
+    // prior variance is zero, so how unusual h is has no finite answer. The old
+    // reading was not a z-score either -- the variance was non-zero only because
+    // the collapsing sample had been folded into the distribution it was being
+    // measured against.
     //
-    // 0.0 is an honest "undefined" but reads as "perfectly ordinary" for an
-    // 8-bit collapse. Whether a zero-variance baseline should report 0.0, an
-    // infinity, or a sentinel is a contract decision and is not settled here.
-    // `.collapsed` and `.delta` are unaffected; they are what fires the handrail.
-    EXPECT_DOUBLE_EQ(r.z_score, 0.0);
+    // An empty optional will not compare against a threshold and will not average
+    // into a window, so a caller cannot read "undefined" as "ordinary" the way it
+    // could read 0.0 that way. `.collapsed` and `.delta` are unaffected; they are
+    // what fires the handrail.
+    EXPECT_FALSE(r.z_score.has_value());
 }
 
 // The z-score path on a baseline that actually has variance, which is every real
@@ -1390,8 +1392,9 @@ TEST(CollapseDetector, ZScoreMeasuresTheDropAgainstAVaryingBaseline) {
     EXPECT_NEAR(r.window_mean, 10.0, 1e-12);  // mean(9, 11, 10)
     EXPECT_NEAR(r.window_std, 1.0, 1e-12);    // sample std of the same three
     EXPECT_NEAR(r.delta, -8.0, 1e-12);
-    EXPECT_NEAR(r.z_score, -8.0, 1e-12);
-    EXPECT_LT(r.z_score, -1.0);
+    ASSERT_TRUE(r.z_score.has_value());
+    EXPECT_NEAR(*r.z_score, -8.0, 1e-12);
+    EXPECT_LT(*r.z_score, -1.0);
 }
 
 TEST(CollapseDetector, ResetClearsCollapses) {

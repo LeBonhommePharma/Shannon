@@ -276,7 +276,11 @@ CollapseResult CollapseDetector::push_entropy(double h) {
     const double stddev = stats.stddev;
 
     const double delta = h - mean;
-    const double z = (stddev > 1e-12) ? delta / stddev : 0.0;
+    // Absent, not 0.0, when the baseline has no spread -- see CollapseResult in
+    // types.hpp for why a number here is worse than none.
+    const std::optional<double> z = (stddev > 1e-12)
+        ? std::optional<double>{delta / stddev}
+        : std::nullopt;
     const bool window_ready = (count >= window_size_);
 
     EntropyEvent event = classify_event(delta, window_ready);

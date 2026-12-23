@@ -244,6 +244,16 @@ StepResult ShannonJepa::train_batch(
     batch.boltzmann_weights = weights.empty() ? nullptr : weights.data();
     batch.batch = encoded.count;
     StepSwitches switches;
+    // The ablation's experimental factor. ablation.hpp:6-9 states it as
+    //   OFF: dG = dH, entropy channels of the target view are 0
+    //   ON:  dG = dH - TdS, those channels carry H, TdS, and the detector state
+    // but hp_.mode only ever reached encode_dataset above, so the OFF arm still
+    // trained on the free-energy penalty: this was the only StepSwitches in the
+    // tree outside tests, default-constructed, so apply_free_energy was true in
+    // both arms. step() reads it in two places -- the gradient at model.cpp:154
+    // and the objective at :159 -- so the term both shaped the weights and
+    // entered the reported objective on an arm documented as having it off.
+    switches.apply_free_energy = (hp_.mode == EntropyCollapseMode::On);
     return step(batch, switches, apply_update);
 }
 

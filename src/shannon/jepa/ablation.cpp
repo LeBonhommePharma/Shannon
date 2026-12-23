@@ -132,7 +132,12 @@ ArmReport run_arm(EntropyCollapseMode mode, const AblationConfig& config, const 
     arm.free_energy_penalty = evaluation.free_energy_penalty;
     arm.latent_entropy_bits = evaluation.latent_entropy_bits;
     arm.latent_t_delta_s = evaluation.latent_t_delta_s;
-    arm.objective = evaluation.latent_loss + evaluation.free_energy_penalty;
+    // The penalty is reported on both arms, because its value is a diagnostic
+    // worth seeing either way, but it enters the objective only on the arm that
+    // trains on it. Adding it unconditionally made the OFF arm's headline number
+    // include the very term the arm exists to remove.
+    arm.objective = evaluation.latent_loss +
+                    ((mode == EntropyCollapseMode::On) ? evaluation.free_energy_penalty : 0.0);
     arm.representation_variance = evaluation.representation.variance_mean;
     arm.representation_std_min = evaluation.representation.std_min;
     arm.representation_std_mean = evaluation.representation.std_mean;

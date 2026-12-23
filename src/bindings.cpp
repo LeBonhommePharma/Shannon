@@ -1,7 +1,7 @@
 // =============================================================================
 // Shannon — pybind11 Bindings
 //
-// Zero-copy numpy array acceptance. GIL released during computation.
+// numpy array acceptance (float32 or float64; inputs are copied). GIL released during computation.
 // Follows FlexAIDdS _core module pattern.
 //
 // Exposes: entropy functions, EntropyResult, CollapseEvent,
@@ -28,8 +28,20 @@
 
 namespace py = pybind11;
 
-// Helper: accept float32 or float64 numpy arrays, return double*
+// Helper: accept float32 or float64 numpy arrays, return a double vector.
+//
+// This copies; it is not zero-copy, whatever the file banner used to say.
+// The ndim check is the point: without it a 2-D array was silently flattened,
+// so a (2, 4) batch of two 4-token distributions came back as the entropy of
+// one 8-token distribution (measured: 3.0, i.e. log2(8)) with no error. The
+// Python wrapper ravels on purpose, so only direct shannon._core callers can
+// reach this, and for them a quiet wrong answer is worse than a TypeError.
 static std::vector<double> to_double_vec(py::array arr) {
+    if (arr.ndim() > 1) {
+        throw py::value_error(
+            "expected a 1-D array; a multi-dimensional array would be silently "
+            "flattened into a single distribution");
+    }
     if (arr.dtype().is(py::dtype::of<double>())) {
         auto buf = arr.cast<py::array_t<double>>().request();
         return std::vector<double>(

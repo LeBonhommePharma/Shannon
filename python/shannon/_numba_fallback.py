@@ -52,46 +52,64 @@ def _numpy_from_probs(probs: np.ndarray) -> float:
     return float(max(0.0, h))
 
 
-def _numpy_from_logits(logits: np.ndarray) -> float:
-    """Fused log-sum-exp softmax + entropy. No intermediate prob vector.
+# Mirrors shannon::kernels::configurational_entropy
+# (src/shannon/entropy_algorithm.hpp:67-115). Both the logits entry point and
+# the configurational entry point compute this same quantity, so they share it.
+_LN2 = 0.693147180559945309417
 
-    Ported from FlexAIDdS StatMechEngine log-sum-exp:
-        log_Z = max + log(sum(exp(x_i - max)))
-        H = log2(e) * (log_Z - sum(x_i * exp(x_i - max)) / sum(exp(x_i - max)))
+
+def _logsumexp_entropy_bits(x: np.ndarray) -> float:
+    """Shannon entropy in bits of softmax(x), by the C++ kernel's contract.
+
+    Non-finite handling, matching entropy_algorithm.hpp exactly:
+
+      * any +inf logit is a certain token, so H = 0 (collapse);
+      * -inf and NaN logits are masked out and the entropy is taken over the
+        remaining finite support, so ``[0, -inf, 0, 0]`` gives ``log2(3)``;
+      * an empty finite support gives H = 0;
+      * a non-positive or NaN partition function gives H = 0.
+
+    The previous implementations took the max over *all* entries and then
+    formed ``sum(x * exp(x - max))`` with the unshifted ``x``, so a single
+    -inf logit — what a masked vocabulary writes, i.e. the ordinary case —
+    produced the term ``-inf * 0`` and the function returned NaN
+    (``_numpy_from_logits``) or silently 0.0, which reads as total collapse
+    (``_numpy_configurational_entropy``), where the C++ kernel returned
+    log2(k) over the k live tokens.
     """
-    x = np.asarray(logits, dtype=np.float64)
+    x = np.asarray(x, dtype=np.float64)
     if x.size <= 1:
         return 0.0
 
-    max_x = np.max(x)
-    shifted = x - max_x
-    exp_shifted = np.exp(shifted)
-    sum_exp = np.sum(exp_shifted)
-    sum_x_exp = np.sum(x * exp_shifted)
+    if np.any(np.isposinf(x)):
+        return 0.0
+    finite = np.isfinite(x)
+    if not np.any(finite):
+        return 0.0
 
-    log_Z = max_x + np.log(sum_exp)
-    mean_x = sum_x_exp / sum_exp
-    H = np.log2(np.e) * (log_Z - mean_x)
-    return max(float(H), 0.0)
+    # max over the finite support only, so the shift never produces inf - inf
+    shifted = x - np.max(x[finite])
+    live = np.isfinite(shifted)
+    if not np.any(live):
+        return 0.0
+
+    s = shifted[live]
+    exp_s = np.exp(s)
+    partition = float(np.sum(exp_s))
+    if not partition > 0.0:
+        return 0.0
+    weighted = float(np.sum(s * exp_s))
+    return max(0.0, float(np.log2(partition) - weighted / (partition * _LN2)))
+
+
+def _numpy_from_logits(logits: np.ndarray) -> float:
+    """Fused log-sum-exp softmax + entropy. No intermediate prob vector."""
+    return _logsumexp_entropy_bits(logits)
 
 
 def _numpy_configurational_entropy(log_weights: np.ndarray) -> float:
     """Log-sum-exp Shannon configurational entropy from unnormalized log-weights."""
-    if log_weights.size <= 1:
-        return 0.0
-
-    max_w = np.max(log_weights)
-    shifted = log_weights - max_w
-    exp_vals = np.exp(shifted)
-    Z = np.sum(exp_vals)
-
-    if Z <= 0.0:
-        return 0.0
-
-    LN2 = 0.693147180559945309417
-    weighted_sum = np.sum(shifted * exp_vals)
-    entropy = np.log2(Z) - weighted_sum / (Z * LN2)
-    return float(max(0.0, entropy))
+    return _logsumexp_entropy_bits(log_weights)
 
 
 def _numpy_from_logprobs(logprobs: np.ndarray) -> float:
@@ -112,79 +130,83 @@ _USE_NUMBA = False
 if not _USE_CPP:
     try:
         import numba
-        from numba import njit, prange  # type: ignore[import-untyped]
+        from numba import njit  # type: ignore[import-untyped]
 
-        @njit(cache=True, fastmath=True)  # type: ignore[misc]
+        # No fastmath anywhere in this tier. These kernels' correctness rests
+        # on IEEE semantics that the flag licenses LLVM to discard (nnan, ninf,
+        # reassoc): exp(-inf) -> +0 for a masked vocabulary, and the p > 1e-300
+        # guard that keeps 0 * log(0) out of the sum. The C++ side goes further
+        # and turns fp-contract off outright in collapse_detector.cpp:92; the
+        # Python tier must not be looser than the thing it falls back for.
+        #
+        # prange is gone too: without parallel=True numba degrades it to range,
+        # so the loops below got no parallelism while looking like they carried
+        # racy reductions.
+        @njit(cache=True)  # type: ignore[misc]
         def _numba_from_probs_numba(probs: np.ndarray) -> float:
             n = probs.shape[0]
             if n == 0:
                 return 0.0
             h = 0.0
-            for i in prange(n):
+            for i in range(n):
                 if probs[i] > 1e-300:
                     h -= probs[i] * np.log2(probs[i])
             return max(0.0, h)
 
-        @njit(cache=True, fastmath=True)  # type: ignore[misc]
-        def _numba_from_logits_numba(logits: np.ndarray) -> float:
-            n = len(logits)
+        @njit(cache=True)  # type: ignore[misc]
+        def _numba_logsumexp_entropy_bits(x: np.ndarray) -> float:
+            """Same contract as _logsumexp_entropy_bits, loop form."""
+            n = x.shape[0]
             if n <= 1:
                 return 0.0
 
-            max_x = logits[0]
-            for i in range(1, n):
-                if logits[i] > max_x:
-                    max_x = logits[i]
-
-            sum_exp = 0.0
-            sum_x_exp = 0.0
+            max_x = -np.inf
+            any_finite = False
             for i in range(n):
-                shifted = logits[i] - max_x
+                v = x[i]
+                if v == np.inf:
+                    return 0.0  # certain token
+                if np.isfinite(v):
+                    any_finite = True
+                    if v > max_x:
+                        max_x = v
+            if not any_finite:
+                return 0.0
+
+            partition = 0.0
+            weighted = 0.0
+            for i in range(n):
+                shifted = x[i] - max_x
+                if not np.isfinite(shifted):
+                    continue
                 e = np.exp(shifted)
-                sum_exp += e
-                sum_x_exp += logits[i] * e
+                partition += e
+                weighted += shifted * e
 
-            log_Z = max_x + np.log(sum_exp)
-            mean_x = sum_x_exp / sum_exp
-            LOG2_E = 1.4426950408889634
-            H = LOG2_E * (log_Z - mean_x)
-            return max(H, 0.0)
-
-        @njit(cache=True, fastmath=True)  # type: ignore[misc]
-        def _numba_configurational_entropy_numba(log_weights: np.ndarray) -> float:
-            n = log_weights.shape[0]
-            if n <= 1:
+            if not (partition > 0.0):
                 return 0.0
-
-            max_w = log_weights[0]
-            for i in range(1, n):
-                if log_weights[i] > max_w:
-                    max_w = log_weights[i]
-
-            Z = 0.0
-            weighted_sum = 0.0
-            for i in prange(n):
-                shifted = log_weights[i] - max_w
-                exp_val = np.exp(shifted)
-                Z += exp_val
-                weighted_sum += shifted * exp_val
-
-            if Z <= 0.0:
-                return 0.0
-
             LN2 = 0.693147180559945309417
-            log2_Z = np.log2(Z)
-            entropy = log2_Z - weighted_sum / (Z * LN2)
-            return max(0.0, entropy)
+            h = np.log2(partition) - weighted / (partition * LN2)
+            if h < 0.0:
+                return 0.0
+            return h
 
-        @njit(cache=True, fastmath=True)  # type: ignore[misc]
+        @njit(cache=True)  # type: ignore[misc]
+        def _numba_from_logits_numba(logits: np.ndarray) -> float:
+            return _numba_logsumexp_entropy_bits(logits)
+
+        @njit(cache=True)  # type: ignore[misc]
+        def _numba_configurational_entropy_numba(log_weights: np.ndarray) -> float:
+            return _numba_logsumexp_entropy_bits(log_weights)
+
+        @njit(cache=True)  # type: ignore[misc]
         def _numba_from_logprobs_numba(logprobs: np.ndarray) -> float:
             n = logprobs.shape[0]
             if n == 0:
                 return 0.0
             LOG2E = 1.44269504088896340736
             h = 0.0
-            for i in prange(n):
+            for i in range(n):
                 p = np.exp(logprobs[i])
                 if p > 1e-300:
                     h -= p * logprobs[i] * LOG2E

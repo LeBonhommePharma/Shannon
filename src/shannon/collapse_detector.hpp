@@ -102,6 +102,10 @@ public:
 
     // Accessors
     std::size_t token_count() const noexcept;
+
+    // Number of tokens excluded for corrupt input since construction or reset().
+    // These never entered the window, so token_count() does not include them.
+    [[nodiscard]] std::size_t malformed_count() const noexcept;
     std::size_t oscillation_window() const noexcept;
     const std::deque<double>& entropy_trace() const noexcept;
 
@@ -116,6 +120,9 @@ private:
     std::size_t window_pos_ = 0;
     bool window_full_ = false;
     std::size_t token_count_ = 0;
+    std::size_t malformed_count_ = 0;
+
+    CollapseResult make_excluded_result();
     std::size_t max_trace_size_ = MAX_TRACE;
     std::deque<double> trace_;
     // Chronological, oldest first, capped at oscillation_window_. A deque —

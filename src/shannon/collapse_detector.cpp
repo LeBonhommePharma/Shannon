@@ -4,6 +4,7 @@
 //
 // Apache-2.0 © 2026 Le Bonhomme Pharma
 #include "shannon/collapse_detector.hpp"
+#include "shannon/entropy.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -142,9 +143,39 @@ void CollapseDetector::reset() {
     window_pos_ = 0;
     window_full_ = false;
     token_count_ = 0;
+    malformed_count_ = 0;
+}
+
+// A corrupt token is excluded rather than scored. It is not written into the
+// window, so the mean and std below are the unchanged baseline and every verdict
+// is false; `entropy` carries no reading and is reported as 0.0. The count is the
+// only record that the token arrived, which is the point: before this, a NaN read
+// as a properly masked token and left no trace at all.
+CollapseResult CollapseDetector::make_excluded_result() {
+    ++malformed_count_;
+
+    const std::size_t count  = window_full_ ? window_size_ : window_pos_;
+    const std::size_t oldest = window_full_ ? window_pos_ : 0;
+    const WindowStats stats  = welford_window_stats(window_, oldest, count);
+
+    CollapseResult result{};
+    result.malformed   = true;
+    result.entropy     = 0.0;
+    result.window_mean = (count > 0) ? stats.mean : 0.0;
+    result.window_std  = (count > 0) ? stats.stddev : 0.0;
+    result.delta       = 0.0;
+    result.z_score     = std::nullopt;
+    result.event       = EntropyEvent::NONE;
+    result.token_index = token_count_;   // unchanged: this token was never admitted
+    return result;
 }
 
 CollapseResult CollapseDetector::add_logits(std::span<const double> logits) {
+    if (kernels::detail::scan_input_malformed(logits,
+            kernels::detail::InputKind::Logits)) {
+        return make_excluded_result();
+    }
+
     auto& dispatch = dispatch::UnifiedDispatch::instance();
 
     double h = 0.0;
@@ -163,6 +194,11 @@ CollapseResult CollapseDetector::add_logits(const double* logits, std::size_t n)
 }
 
 CollapseResult CollapseDetector::add_probs(std::span<const double> probs) {
+    if (kernels::detail::scan_input_malformed(probs,
+            kernels::detail::InputKind::Probs)) {
+        return make_excluded_result();
+    }
+
     auto& dispatch = dispatch::UnifiedDispatch::instance();
 
     double h = 0.0;
@@ -181,6 +217,11 @@ CollapseResult CollapseDetector::add_probs(const double* probs, std::size_t n) {
 }
 
 CollapseResult CollapseDetector::add_logprobs(std::span<const double> logprobs) {
+    if (kernels::detail::scan_input_malformed(logprobs,
+            kernels::detail::InputKind::Logprobs)) {
+        return make_excluded_result();
+    }
+
     auto& dispatch = dispatch::UnifiedDispatch::instance();
 
     double h = 0.0;
@@ -387,6 +428,10 @@ void CollapseDetector::set_max_trace_size(std::size_t max_size) {
 
 std::size_t CollapseDetector::token_count() const noexcept {
     return token_count_;
+}
+
+std::size_t CollapseDetector::malformed_count() const noexcept {
+    return malformed_count_;
 }
 
 std::size_t CollapseDetector::oscillation_window() const noexcept {

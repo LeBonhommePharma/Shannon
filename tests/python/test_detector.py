@@ -311,31 +311,94 @@ class TestInputPolicy:
         with pytest.raises(ValueError, match="empty"):
             getattr(det, method)(np.array([], dtype=np.float64))
 
+    # These four cases used to raise, all of them, on both backends. That policy
+    # treated every non-finite element as garbage, which made the Python tier
+    # refuse the most ordinary input in the library -- a token masked with -inf --
+    # while the C++ tier computed the entropy over the remaining support. So the
+    # tiers disagreed on any masked vocabulary. Corruption is now classified and
+    # the token EXCLUDED from the window instead, on LP's call, and the three
+    # legitimately-extreme readings are computed as what they are:
+    #
+    #   input    add_logits          add_probs        add_logprobs
+    #   NaN      excluded            excluded         excluded
+    #   +inf     certain token, 0    excluded (>1)    excluded (>0)
+    #   -inf     masked token        excluded (<0)    masked token
+    #
+    # Empty still raises: H=0.0 is this library's alarm, not an answer.
     @pytest.mark.parametrize("label,make", _both_backends())
-    @pytest.mark.parametrize("method", ["add_logits", "add_probs", "add_logprobs"])
-    def test_nan_raises(self, label, make, method):
+    @pytest.mark.parametrize(
+        "method,value,expect_excluded",
+        [
+            ("add_logits", np.nan, True),
+            ("add_probs", np.nan, True),
+            ("add_logprobs", np.nan, True),
+            ("add_logits", np.inf, False),      # a certain token: H = 0 bits
+            ("add_probs", np.inf, True),        # a probability above 1
+            ("add_logprobs", np.inf, True),     # a probability above 1
+            ("add_logits", -np.inf, False),     # a properly masked token
+            ("add_probs", -np.inf, True),       # a negative probability
+            ("add_logprobs", -np.inf, False),   # a properly masked token
+        ],
+    )
+    def test_malformed_is_excluded_and_extreme_is_computed(
+        self, label, make, method, value, expect_excluded
+    ):
         det = make()
-        with pytest.raises(ValueError, match="NaN at index"):
-            getattr(det, method)(np.array([0.1, 0.2, np.nan, 0.4]))
+        base = 0.1 if method == "add_probs" else -1.0
+        arr = np.array([base, base, value, base], dtype=np.float64)
+        result = getattr(det, method)(arr)
+        assert result.malformed is expect_excluded
+        assert det.malformed_count == (1 if expect_excluded else 0)
+        # An excluded token never counts as a verdict, whichever way it was wrong.
+        if expect_excluded:
+            assert result.collapsed is False
+            assert result.expanded is False
+            assert result.z_score is None
+            assert result.delta == 0.0
 
     @pytest.mark.parametrize("label,make", _both_backends())
-    @pytest.mark.parametrize("method", ["add_logits", "add_probs", "add_logprobs"])
-    def test_posinf_raises(self, label, make, method):
+    def test_excluded_token_leaves_the_window_untouched(self, label, make):
+        """The point of excluding rather than scoring: no trace in the baseline.
+
+        Before this, a NaN read exactly as a masked token -- no alarm, and the
+        window mean moved as though the token had been fine. The counter is now
+        the only record that it arrived.
+        """
         det = make()
-        with pytest.raises(ValueError, match=r"\+Inf at index"):
-            getattr(det, method)(np.array([0.1, np.inf, 0.3]))
+        for _ in range(4):
+            det.add_logits(np.zeros(8, dtype=np.float64))   # uniform 8 -> 3 bits
+        before = det.add_logits(np.zeros(8, dtype=np.float64))
+        tokens_before = det.token_count
+
+        corrupt = np.zeros(8, dtype=np.float64)
+        corrupt[3] = np.nan
+        excluded = det.add_logits(corrupt)
+
+        assert excluded.malformed is True
+        assert excluded.window_mean == pytest.approx(before.window_mean)
+        assert excluded.window_std == pytest.approx(before.window_std)
+        assert det.token_count == tokens_before      # never admitted
+        assert det.malformed_count == 1
+
+        # And the next healthy token is judged against the untouched baseline.
+        after = det.add_logits(np.zeros(8, dtype=np.float64))
+        assert after.malformed is False
+        assert after.window_mean == pytest.approx(before.window_mean)
 
     @pytest.mark.parametrize("label,make", _both_backends())
-    @pytest.mark.parametrize("method", ["add_logits", "add_probs", "add_logprobs"])
-    def test_neginf_raises(self, label, make, method):
-        det = make()
-        with pytest.raises(ValueError, match=r"\-Inf at index"):
-            getattr(det, method)(np.array([0.1, -np.inf, 0.3]))
+    def test_masked_token_is_computed_not_refused(self, label, make):
+        """A -inf token is standard practice, not corruption.
 
-    def test_error_message_reports_index(self):
-        det = ShannonCollapseDetector(window_size=4)
-        with pytest.raises(ValueError, match="index 2"):
-            det.add_logits(np.array([0.1, 0.2, np.nan, 0.4]))
+        The C++ tier has always taken the entropy over the remaining support;
+        the Python tier used to raise. On three live tokens out of four that is
+        log2(3), and both tiers must now say so.
+        """
+        det = make()
+        arr = np.array([0.0, 0.0, 0.0, -np.inf], dtype=np.float64)
+        result = det.add_logits(arr)
+        assert result.malformed is False
+        assert result.entropy == pytest.approx(math.log2(3.0))
+        assert det.malformed_count == 0
 
     @pytest.mark.parametrize("label,make", _both_backends())
     def test_single_finite_element_ok(self, label, make):

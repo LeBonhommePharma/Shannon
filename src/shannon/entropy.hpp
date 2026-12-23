@@ -5,12 +5,57 @@
 // Apache-2.0 © 2026 Le Bonhomme Pharma
 #pragma once
 
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <span>
 
 namespace shannon::kernels {
 
 namespace detail {
+// What counts as a corrupt token, as distinct from a legitimately extreme one.
+//
+// Two readings here are correct and are NOT corruption:
+//   - a -inf logit or logprob is a properly masked token; the support scan
+//     drops it and the entropy is taken over what remains.
+//   - a +inf LOGIT is a certain token, so the distribution is a delta and
+//     0 bits is its true entropy (see configurational_entropy below).
+//
+// These are corruption, and before this gate each produced a plausible number:
+//   - a NaN anywhere. The `p > kEpsilon` guard drops the lane, so the token
+//     read exactly as if it had been masked: on eight uniform tokens, 2.625
+//     bits from logprobs and log2(7) from logits, byte-identical to a -inf
+//     token. No alarm, no trace, and the window mean moved as if the token
+//     had been fine. Nothing covered this case.
+//   - a positive logprob, +inf included, which claims a probability above 1.
+//     exp() poisons the sum and fmax clamps it, so the token read as 0 bits,
+//     i.e. as a total collapse, which then depressed the window mean and
+//     raised the bar for the next genuine drop.
+//
+// Two corruptions, two different wrong answers, in opposite directions. Both
+// now leave the detector's window untouched and are counted instead, so a
+// corrupt stream neither fires a false alarm nor passes for a healthy one.
+enum class InputKind { Logits, Probs, Logprobs };
+
+[[nodiscard]] inline bool scan_input_malformed(std::span<const double> v,
+                                               InputKind kind) noexcept {
+    const double pinf = std::numeric_limits<double>::infinity();
+    for (const double x : v) {
+        if (std::isnan(x)) return true;
+        switch (kind) {
+            case InputKind::Logits:
+                break;                                   // +inf is a delta, -inf is masked
+            case InputKind::Probs:
+                if (x < 0.0 || x > 1.0) return true;     // +inf caught by x > 1.0
+                break;
+            case InputKind::Logprobs:
+                if (x > 0.0) return true;                // +inf caught by x > 0.0
+                break;
+        }
+    }
+    return false;
+}
+
 
 // Pointer+size → span without constructing a non-empty span from nullptr
 // (which is UB). Empty / null inputs become an empty span; kernels treat

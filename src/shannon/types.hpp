@@ -202,6 +202,13 @@ struct CollapseResult {
     // Check has_value() before dereferencing. `.collapsed` and `.delta` are
     // always present and are what fires the handrail.
     std::optional<double> z_score{};    // standardised score (delta / window_std)
+    // True when the token's input was corrupt (a NaN anywhere, a positive
+    // logprob, a probability outside [0,1]) and was therefore EXCLUDED: it was
+    // not written into the window, the mean and std are the unchanged baseline,
+    // delta is 0.0 and nothing fires. CollapseDetector::malformed_count() counts
+    // these. A -inf logit or logprob is a masked token and a +inf logit is a
+    // certain one; neither is corruption and neither sets this.
+    bool        malformed   = false;
     bool        collapsed   = false;   // true if delta < collapse_threshold
     bool        expanded    = false;   // true if delta > expansion_threshold
     bool        oscillating = false;   // true if rapid collapse/expand alternation

@@ -861,6 +861,99 @@ TEST(Avx512Kernels, PosInfLogitIsCertain) {
 }
 #endif
 
+// ─── A corrupt token is excluded from the window, not scored ────────────────
+//
+// Two corruptions used to produce a plausible number instead. A NaN had its
+// lane dropped by the `p > kEpsilon` guard, so the token read exactly as a
+// properly masked one -- no alarm, no trace, and the window mean moved as
+// though the token had been fine. A positive logprob claims a probability
+// above 1; exp() poisoned the sum and fmax clamped it, so the token read as
+// 0 bits, i.e. as a total collapse, which then depressed the mean and raised
+// the bar for the next genuine drop. Opposite directions, both wrong, and
+// only the second was ever tested.
+//
+// Two readings here are correct and must keep working: a -inf logit is a
+// masked token, and a +inf logit is a certain one whose entropy really is
+// 0 bits.
+
+TEST(CollapseDetector, NaNLogitsAreExcludedAndCounted) {
+    CollapseDetector det(8, -3.2, 1.0);
+    std::vector<double> uniform(8, 0.0);                  // 3 bits
+    for (int i = 0; i < 4; ++i) det.add_logits(uniform);
+    const CollapseResult before = det.add_logits(uniform);
+    const std::size_t tokens_before = det.token_count();
+
+    std::vector<double> corrupt(8, 0.0);
+    corrupt[3] = std::numeric_limits<double>::quiet_NaN();
+    const CollapseResult r = det.add_logits(corrupt);
+
+    EXPECT_TRUE(r.malformed);
+    EXPECT_FALSE(r.collapsed);
+    EXPECT_FALSE(r.expanded);
+    EXPECT_FALSE(r.z_score.has_value());
+    EXPECT_DOUBLE_EQ(r.delta, 0.0);
+    EXPECT_EQ(det.malformed_count(), 1u);
+
+    // The window is untouched: same baseline, and the token never counted.
+    EXPECT_DOUBLE_EQ(r.window_mean, before.window_mean);
+    EXPECT_DOUBLE_EQ(r.window_std, before.window_std);
+    EXPECT_EQ(det.token_count(), tokens_before);
+
+    // The next healthy token is judged against that untouched baseline.
+    const CollapseResult after = det.add_logits(uniform);
+    EXPECT_FALSE(after.malformed);
+    EXPECT_DOUBLE_EQ(after.window_mean, before.window_mean);
+}
+
+TEST(CollapseDetector, PositiveLogprobIsExcludedRatherThanReadAsCollapse) {
+    CollapseDetector det(8, -3.2, 1.0);
+    std::vector<double> lp(8, std::log(1.0 / 8.0));
+    for (int i = 0; i < 4; ++i) det.add_logprobs(lp);
+    const CollapseResult before = det.add_logprobs(lp);
+
+    for (double bad : {1500.0, 2148.5, 1e300,
+                       std::numeric_limits<double>::infinity()}) {
+        std::vector<double> corrupt(8, std::log(1.0 / 8.0));
+        corrupt[3] = bad;
+        const CollapseResult r = det.add_logprobs(corrupt);
+        EXPECT_TRUE(r.malformed) << "bad=" << bad;
+        EXPECT_FALSE(r.collapsed) << "bad=" << bad;
+        EXPECT_DOUBLE_EQ(r.window_mean, before.window_mean) << "bad=" << bad;
+    }
+    EXPECT_EQ(det.malformed_count(), 4u);
+}
+
+TEST(CollapseDetector, MaskedAndCertainTokensAreComputedNotExcluded) {
+    CollapseDetector det(8, -3.2, 1.0);
+    const double inf = std::numeric_limits<double>::infinity();
+
+    // -inf is a masked token: entropy over the three live ones.
+    std::vector<double> masked = {0.0, 0.0, 0.0, -inf};
+    const CollapseResult m = det.add_logits(masked);
+    EXPECT_FALSE(m.malformed);
+    EXPECT_NEAR(m.entropy, std::log2(3.0), 1e-12);
+
+    // +inf is a certain token: the distribution is a delta, so 0 bits is true.
+    std::vector<double> certain = {0.0, 0.0, 0.0, inf};
+    const CollapseResult c = det.add_logits(certain);
+    EXPECT_FALSE(c.malformed);
+    EXPECT_DOUBLE_EQ(c.entropy, 0.0);
+
+    EXPECT_EQ(det.malformed_count(), 0u);
+    EXPECT_EQ(det.token_count(), 2u);
+}
+
+TEST(CollapseDetector, ResetClearsTheMalformedCount) {
+    CollapseDetector det(8, -3.2, 1.0);
+    std::vector<double> corrupt(8, 0.0);
+    corrupt[3] = std::numeric_limits<double>::quiet_NaN();
+    det.add_logits(corrupt);
+    det.add_logits(corrupt);
+    EXPECT_EQ(det.malformed_count(), 2u);
+    det.reset();
+    EXPECT_EQ(det.malformed_count(), 0u);
+}
+
 // ─── Cross-backend agreement on malformed and saturating input ──────────────
 //
 // The MatchesScalar* suites feed well-formed input. These two inputs are the

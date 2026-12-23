@@ -193,22 +193,37 @@ class CollapseResult:
     token_index: int
     """0-based token counter."""
 
+    malformed: bool = False
+    """True when the token's input was corrupt and the token was EXCLUDED.
+
+    A NaN anywhere, a positive logprob, or a probability outside [0,1]. The
+    token is not written into the window: ``window_mean`` and ``window_std``
+    are the unchanged baseline, ``delta`` is 0.0, ``entropy`` carries no
+    reading, and every verdict is False. ``ShannonCollapseDetector.
+    malformed_count`` counts them. A -inf logit or logprob is a masked token
+    and a +inf logit is a certain one; neither is corruption and neither sets
+    this. Mirrors ``CollapseResult::malformed`` in the C++ tier.
+    """
+
 
 CollapseCallback = Callable[[CollapseResult], None]
 
 
-def _validate_finite_1d(arr: np.ndarray, method: str, kind: str) -> np.ndarray:
-    """Reject empty and non-finite input before any entropy computation.
+def _validate_nonempty_1d(arr: np.ndarray, method: str, kind: str) -> np.ndarray:
+    """Reject empty input before any entropy computation.
 
-    For a safety library, H=0.0 is the *alarm* condition ("total collapse").
-    Silently returning H=0.0 on garbage input (NaN/Inf logit, empty array)
-    would manufacture the exact signal the tool exists to detect — or mask a
-    real one. So we refuse instead, with an actionable message, BEFORE
-    dispatching to either the C++ or the Python backend so both paths behave
-    identically. ``np.isfinite(...).all()`` is a fast, vectorized single pass.
+    H=0.0 is the *alarm* condition for this library ("total collapse"), so
+    returning it for a zero-length array would manufacture the exact signal the
+    tool exists to detect. A single finite element (n == 1) is valid -- the
+    one-hot fallback in the streaming integrations relies on it.
 
-    A single finite element (n == 1) is valid — the one-hot fallback in the
-    streaming integrations relies on it — so the empty check is n == 0.
+    This used to reject every non-finite element as well, which made the Python
+    tier refuse the most ordinary input in the library: a token masked with
+    -inf, which the C++ tier has always handled by taking the entropy over the
+    remaining support. The tiers therefore disagreed on any masked vocabulary,
+    and on a +inf logit, which is a certain token whose entropy is genuinely
+    0 bits. Corruption is now classified by _scan_input_malformed and excluded
+    from the window rather than raised on, so the two tiers agree again.
     """
     if arr.size == 0:
         raise ValueError(
@@ -216,17 +231,23 @@ def _validate_finite_1d(arr: np.ndarray, method: str, kind: str) -> np.ndarray:
             f"zero-length {kind} array (H=0.0 is the collapse alarm, not a "
             f"valid answer for empty input)"
         )
-    if not np.isfinite(arr).all():
-        bad = np.flatnonzero(~np.isfinite(arr))
-        idx = int(bad[0])
-        val = arr[idx]
-        kw = "NaN" if np.isnan(val) else ("+Inf" if val > 0 else "-Inf")
-        raise ValueError(
-            f"{method}: input contains {kw} at index {idx}; refusing to "
-            f"compute entropy on non-finite {kind} ({bad.size} non-finite "
-            f"element(s) total)"
-        )
     return arr
+
+
+def _scan_input_malformed(arr: np.ndarray, kind: str) -> bool:
+    """True when the input is corrupt, as distinct from legitimately extreme.
+
+    The twin of ``shannon::kernels::detail::scan_input_malformed``; the comment
+    there records what each corruption used to read as. ``kind`` is "logits",
+    "probs" or "logprobs".
+    """
+    if bool(np.isnan(arr).any()):
+        return True
+    if kind == "logprobs":
+        return bool((arr > 0.0).any())        # claims a probability above 1; +inf included
+    if kind == "probs":
+        return bool((arr < 0.0).any() or (arr > 1.0).any())
+    return False                              # logits: +inf is a delta, -inf is masked
 
 
 def _validate_detector_params(
@@ -490,6 +511,7 @@ class ShannonCollapseDetector:
         self._recent: deque[float] = deque(maxlen=window_size)
         self._event_history: deque[str] = deque(maxlen=oscillation_window)
         self._token_count = 0
+        self._malformed_count = 0
 
         # C++ detector (optional fast path) — the v2 engine bound in
         # shannon._core. (This previously imported `_shannon_cpp`, a module
@@ -541,6 +563,7 @@ class ShannonCollapseDetector:
         self._recent.clear()
         self._event_history.clear()
         self._token_count = 0
+        self._malformed_count = 0
         self._last_super_cluster = None
         self._active_types.clear()
         self._last_result = None
@@ -551,7 +574,9 @@ class ShannonCollapseDetector:
 
         Returns CollapseResult with full event classification.
         """
-        arr = _validate_finite_1d(_ensure_float64_1d(logits), "add_logits", "logits")
+        arr = _validate_nonempty_1d(_ensure_float64_1d(logits), "add_logits", "logits")
+        if _scan_input_malformed(arr, "logits"):
+            return self._excluded_result()
         if self._cpp_detector is not None:
             return self._record_cpp(self._cpp_detector.add_logits(arr))
         h = shannon_configurational_entropy(arr)
@@ -569,7 +594,9 @@ class ShannonCollapseDetector:
 
     def add_probs(self, probs: ArrayLike) -> CollapseResult:
         """Feed a normalized probability distribution."""
-        arr = _validate_finite_1d(_ensure_float64_1d(probs), "add_probs", "probabilities")
+        arr = _validate_nonempty_1d(_ensure_float64_1d(probs), "add_probs", "probabilities")
+        if _scan_input_malformed(arr, "probs"):
+            return self._excluded_result()
         if self._cpp_detector is not None:
             return self._record_cpp(self._cpp_detector.add_probs(arr))
         h = _entropy_from_probs(arr)
@@ -577,7 +604,9 @@ class ShannonCollapseDetector:
 
     def add_logprobs(self, logprobs: ArrayLike) -> CollapseResult:
         """Feed log-probabilities (base e)."""
-        arr = _validate_finite_1d(_ensure_float64_1d(logprobs), "add_logprobs", "logprobs")
+        arr = _validate_nonempty_1d(_ensure_float64_1d(logprobs), "add_logprobs", "logprobs")
+        if _scan_input_malformed(arr, "logprobs"):
+            return self._excluded_result()
         if self._cpp_detector is not None:
             return self._record_cpp(self._cpp_detector.add_logprobs(arr))
         h = _entropy_from_logprobs(arr)
@@ -678,6 +707,18 @@ class ShannonCollapseDetector:
         return (fn * sum_ih - sum_i * sum_h) / denom
 
     @property
+    def malformed_count(self) -> int:
+        """Tokens excluded for corrupt input since construction or reset().
+
+        Read from this wrapper on both backends, not from the C++ core. The
+        classification happens here, in add_logits/add_probs/add_logprobs,
+        before the C++ detector is reached, so on the C++ path its own counter
+        stays at zero by construction. CollapseDetector::malformed_count() in
+        the core serves callers who use shannon._core directly.
+        """
+        return self._malformed_count
+
+    @property
     def token_count(self) -> int:
         """Total number of tokens processed."""
         if self._cpp_detector is not None:
@@ -719,6 +760,35 @@ class ShannonCollapseDetector:
     def super_cluster(self) -> SuperClusterInfo | None:
         """Most recent super-cluster from FastOPTICS (None if not triggered)."""
         return self._last_super_cluster
+
+    def _excluded_result(self) -> CollapseResult:
+        """Build the result for a corrupt token, which is excluded not scored.
+
+        The token is not written into the window, so the mean and std are the
+        unchanged baseline and every verdict is False. token_count does not
+        advance: the count of excluded tokens is the only record that it
+        arrived, which is the point. Before this, a NaN read exactly as a
+        properly masked token and left no trace at all.
+        """
+        self._malformed_count += 1
+        baseline = list(self._recent)
+        if baseline:
+            mean, std = _welford_window_stats(baseline)
+        else:
+            mean, std = 0.0, 0.0
+        return CollapseResult(
+            entropy=0.0,
+            window_mean=mean,
+            window_std=std,
+            delta=0.0,
+            z_score=None,
+            collapsed=False,
+            expanded=False,
+            oscillating=False,
+            event="none",
+            token_index=self._token_count,
+            malformed=True,
+        )
 
     def _push(self, h: float) -> CollapseResult:
         """Push an entropy value through the Python fallback detector."""
@@ -920,6 +990,7 @@ class ShannonCollapseDetector:
             oscillating=getattr(r, "oscillating", False),
             event=event,
             token_index=getattr(r, "token_index", 0),
+            malformed=getattr(r, "malformed", False),
         )
 
     def _run_clustering(self) -> None:

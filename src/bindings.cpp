@@ -419,7 +419,8 @@ PYBIND11_MODULE(_core, m) {
             [](const shannon::CollapseResult& r) {
                 return "CollapseResult(entropy=" + std::to_string(r.entropy)
                     + ", delta=" + std::to_string(r.delta)
-                    + ", z_score=" + std::to_string(r.z_score)
+                    + ", z_score=" + (r.z_score.has_value()
+                        ? std::to_string(*r.z_score) : std::string("None"))
                     + ", collapsed=" + (r.collapsed ? std::string("True") : std::string("False"))
                     + ", token_index=" + std::to_string(r.token_index) + ")";
             });

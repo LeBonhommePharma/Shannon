@@ -137,19 +137,19 @@ int TerminalAgent::run_stdin() {
                 else if (result.collapsed) tag = " ** COLLAPSE **";
 #if defined(__cpp_lib_print)
                 std::println(stderr,
-                    "[shannon] token {}: H={:.4f} bits, delta={:.4f}, z={:.4f}{}",
+                    "[shannon] token {}: H={:.4f} bits, delta={:.4f}, z={}{}",
                     result.token_index,
                     result.entropy,
                     result.delta,
-                    result.z_score,
+                    format_z_score(result.z_score),
                     tag);
 #else
                 std::fprintf(stderr,
-                    "[shannon] token %zu: H=%.4f bits, delta=%.4f, z=%.4f%s\n",
+                    "[shannon] token %zu: H=%.4f bits, delta=%.4f, z=%s%s\n",
                     result.token_index,
                     result.entropy,
                     result.delta,
-                    result.z_score,
+                    format_z_score(result.z_score).c_str(),
                     tag);
 #endif
             }

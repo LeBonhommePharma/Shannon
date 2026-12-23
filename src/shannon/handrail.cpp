@@ -148,22 +148,22 @@ void HandrailEngine::log_event(const char* event_type, const CollapseResult& res
 #if defined(__cpp_lib_print)
     std::print(fp,
         "[SHANNON HANDRAIL] {} at token {}: "
-        "entropy={:.4f} bits, delta={:.4f}, z={:.4f}, backend={}\n",
+        "entropy={:.4f} bits, delta={:.4f}, z={}, backend={}\n",
         event_type,
         result.token_index,
         result.entropy,
         result.delta,
-        result.z_score,
+        format_z_score(result.z_score),
         enum_code(result.used_backend));
 #else
     std::fprintf(fp,
         "[SHANNON HANDRAIL] %s at token %zu: "
-        "entropy=%.4f bits, delta=%.4f, z=%.4f, backend=%d\n",
+        "entropy=%.4f bits, delta=%.4f, z=%s, backend=%d\n",
         event_type,
         result.token_index,
         result.entropy,
         result.delta,
-        result.z_score,
+        format_z_score(result.z_score).c_str(),
         static_cast<int>(enum_code(result.used_backend)));
 #endif
 
@@ -260,7 +260,10 @@ void HandrailEngine::fire_webhook(const std::string& url, const CollapseResult& 
     json += ",\"delta\":";
     json += std::to_string(result.delta);
     json += ",\"z_score\":";
-    json += std::to_string(result.z_score);
+    // null, not a number: a zero-variance baseline leaves z undefined, and a
+    // consumer parsing this must not read that as a score.
+    json += result.z_score.has_value() ? std::to_string(*result.z_score)
+                                       : std::string("null");
     json += "}";
 
     // Documented, not changed: this installs a process-wide SIGCHLD disposition

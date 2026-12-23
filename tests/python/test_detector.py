@@ -104,6 +104,23 @@ class TestShannonCollapseDetector:
             held = quiet.push_entropy(baseline + threshold + margin)
             assert not held.collapsed, f"fired short of the threshold at window {window}"
 
+    def test_z_score_is_none_not_a_number_on_a_flat_baseline(self):
+        """The sentinel refuses a threshold comparison instead of answering it.
+
+        0.0 and NaN both compare silently: `0.0 < -2.0` is False and so is
+        `nan < -2.0`, so a caller gating on z would lose the alarm without a
+        word. None raises.
+        """
+        det = ShannonCollapseDetector(window_size=4, threshold=-2.0)
+        for _ in range(4):
+            det.push_entropy(5.0)
+        r = det.push_entropy(1.0)
+        assert r.collapsed          # the drop is still detected
+        assert r.delta == -4.0      # and still reported
+        assert r.z_score is None
+        with pytest.raises(TypeError):
+            _ = r.z_score < -2.0    # the comparison a caller must not get wrong
+
     def test_window_mean_excludes_the_current_token(self):
         """window_mean is the baseline before this token, so delta is a true drop."""
         det = ShannonCollapseDetector(window_size=4, threshold=-3.2)
@@ -212,14 +229,15 @@ class TestSyntheticPatterns:
         spike[0] = 100.0
         result = det.add_logits(spike)
         assert result.collapsed
-        # z_score reads 0.0, and this asserted < -2.0 before the baseline stopped
+        # z_score is None, and this asserted < -2.0 before the baseline stopped
         # including the token being judged. Every sample here is log2(1000), so
         # the prior variance is exactly zero and "how unusual is h" has no finite
-        # answer; the std > 1e-12 guard returns 0.0. The old reading was not a
-        # z-score either: the variance was non-zero only because the collapsing
-        # sample had been folded into its own reference distribution. See
+        # answer. The old reading was not a z-score either: the variance was
+        # non-zero only because the collapsing sample had been folded into its own
+        # reference distribution. None rather than 0.0 or NaN so a threshold
+        # comparison raises instead of quietly reading False. See
         # CollapseDetector.CollapseOnAbruptDrop in tests/cpp/test_shannon_v2.cpp.
-        assert result.z_score == 0.0
+        assert result.z_score is None
         assert result.delta < -3.0
 
     def test_z_score_measures_the_drop_against_a_varying_baseline(self):
@@ -236,6 +254,7 @@ class TestSyntheticPatterns:
         assert abs(r.window_mean - 10.0) < 1e-12   # mean(9, 11, 10)
         assert abs(r.window_std - 1.0) < 1e-12
         assert abs(r.delta - (-8.0)) < 1e-12
+        assert r.z_score is not None
         assert abs(r.z_score - (-8.0)) < 1e-12
 
     def test_no_false_positive_stable(self):

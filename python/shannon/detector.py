@@ -167,8 +167,16 @@ class CollapseResult:
     delta: float
     """entropy - window_mean (negative = collapse, positive = expansion)."""
 
-    z_score: float
-    """Standardised score: delta / window_std."""
+    z_score: float | None
+    """Standardised score: delta / window_std.
+
+    ``None`` when the baseline had no spread: with zero prior variance there is
+    no finite answer to how unusual the token is, and a number there -- 0.0 most
+    of all -- reads as an ordinary score for an arbitrarily large drop. NaN would
+    compare False against any threshold and lose the alarm silently; ``None``
+    raises instead. The C++ tier returns an empty ``std::optional<double>``.
+    ``collapsed`` and ``delta`` are always present.
+    """
 
     collapsed: bool
     """True if the entropy dropped below collapse threshold."""
@@ -748,7 +756,7 @@ class ShannonCollapseDetector:
             mean, std = h, 0.0
 
         delta = h - mean
-        z = delta / std if std > 1e-12 else 0.0
+        z = delta / std if std > 1e-12 else None
         window_ready = count >= self._window_size
 
         collapsed = window_ready and (delta < self._threshold)
@@ -906,7 +914,7 @@ class ShannonCollapseDetector:
             window_mean=getattr(r, "window_mean", 0.0),
             window_std=getattr(r, "window_std", 0.0),
             delta=getattr(r, "delta", 0.0),
-            z_score=getattr(r, "z_score", 0.0),
+            z_score=getattr(r, "z_score", None),
             collapsed=getattr(r, "collapsed", False),
             expanded=getattr(r, "expanded", False),
             oscillating=getattr(r, "oscillating", False),

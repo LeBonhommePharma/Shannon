@@ -242,6 +242,18 @@ struct EvalResult {
     return (scaled > 1.0) ? 1.0 : scaled;
 }
 
+// A 1-based thermodynamic rank over n_poses, mapped to [0, 1] so the channel sits
+// at the scale of its neighbours in the pose view: squash_energy is tanh-bounded,
+// the energy histogram is 0/1, and log1p(contacts) is single digits. The raw rank
+// ran 1..n_poses, up to 64x those, which let one unnormalised channel dominate the
+// embedding geometry. Rank 1 (most favourable) reads 0.0 and rank n reads 1.0.
+// An unset rank, a single pose, or a rank past the ledger has no ordering to encode
+// and reads 0.0, as the other scaling helpers do on input they cannot use.
+[[nodiscard]] inline double scaled_pose_rank(std::size_t rank, std::size_t n_poses) noexcept {
+    if (rank == 0 || n_poses < 2 || rank > n_poses) return 0.0;
+    return static_cast<double>(rank - 1) / static_cast<double>(n_poses - 1);
+}
+
 [[nodiscard]] inline double scaled_collapse_z(double z_score) noexcept {
     if (!std::isfinite(z_score)) return 0.0;
     if (z_score > kZScoreClip) z_score = kZScoreClip;

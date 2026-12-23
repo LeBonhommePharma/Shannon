@@ -273,7 +273,7 @@ void encode_pose_view(
     if (mode != EntropyCollapseMode::On) return;
     features[kIdxEntropyBits] = row.entropy_contribution_bits;
     features[kIdxTDeltaS] = row.boltzmann_weight;
-    features[kIdxCollapseDelta] = static_cast<double>(row.thermodynamic_rank);
+    features[kIdxCollapseDelta] = scaled_pose_rank(row.thermodynamic_rank, thermo.ledger.size());
     features[kIdxCollapseZ] = 0.0;
     features[kIdxCollapsed] = collapse.collapsed ? 1.0 : 0.0;
 }

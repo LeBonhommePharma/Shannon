@@ -8,6 +8,7 @@
 #include "shannon/entropy.hpp"
 #include "shannon/entropy_algorithm.hpp"
 #include "shannon/config.hpp"
+#include "shannon/simd_exp.hpp"  // simd::detail::kExpFlush
 
 #include <cassert>
 #include <cmath>
@@ -27,7 +28,12 @@ struct ScalarTraits {
     [[nodiscard]] static vec add(vec a, vec b) noexcept { return a + b; }
     [[nodiscard]] static vec mul(vec a, vec b) noexcept { return a * b; }
     [[nodiscard]] static vec fmadd(vec a, vec b, vec c) noexcept { return a * b + c; }
-    [[nodiscard]] static vec exp(vec x) noexcept { return std::exp(x); }
+    // Saturate like simd_exp.hpp: below kExpFlush the SIMD backends return
+    // exactly +0.0, so libm's correct subnormal here would make scalar and
+    // SIMD disagree element-for-element (measured 8x on {0,-709 x8}).
+    [[nodiscard]] static vec exp(vec x) noexcept {
+        return x < simd::detail::kExpFlush ? 0.0 : std::exp(x);
+    }
     [[nodiscard]] static vec log2(vec x) noexcept { return std::log2(x); }
     [[nodiscard]] static vec select_gt(vec values, double threshold, vec if_true) noexcept {
         return values > threshold ? if_true : 0.0;

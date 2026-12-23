@@ -861,6 +861,43 @@ TEST(Avx512Kernels, PosInfLogitIsCertain) {
 }
 #endif
 
+// ─── Cross-backend agreement on malformed and saturating input ──────────────
+//
+// The MatchesScalar* suites feed well-formed input. These two inputs are the
+// ones that used to make the answer depend on which CPU the kernel ran on.
+
+#if defined(SHANNON_USE_AVX2) && (defined(__x86_64__) || defined(_M_X64))
+TEST(Avx2Kernels, MalformedPositiveLogprobAgreesWithScalar) {
+    if (!cpu_has_avx2()) GTEST_SKIP() << "host CPU lacks AVX2";
+    // A logprob above ~1419.56 overflowed the exponent-bit trick in the vector
+    // exp and came back finite, so select_gt kept the lane and the remaining
+    // seven uniform lanes reported 2.625 bits, while scalar and OpenMP took
+    // exp(+inf) and fail-closed to 0.0. Same input, two answers, chosen by CPU.
+    for (double bad : {1500.0, 2148.5, 1e300,
+                       std::numeric_limits<double>::infinity()}) {
+        std::vector<double> lp(8, std::log(1.0 / 8.0));
+        lp[3] = bad;
+        const double h_scalar = kernels::entropy_from_logprobs_scalar(lp.data(), lp.size());
+        const double h_avx2 = kernels::entropy_from_logprobs_avx2(lp.data(), lp.size());
+        EXPECT_DOUBLE_EQ(h_avx2, h_scalar) << "bad=" << bad;
+        EXPECT_DOUBLE_EQ(h_scalar, 0.0) << "bad=" << bad;
+    }
+}
+
+TEST(Avx2Kernels, UnderflowFlushAgreesWithScalar) {
+    if (!cpu_has_avx2()) GTEST_SKIP() << "host CPU lacks AVX2";
+    // kExpFlush lived only in the vector body, so on nine logits {0, -709 x8}
+    // the four-wide body flushed eight terms and the scalar tail kept one:
+    // scalar 9.957e-305 against AVX2 1.245e-305, a factor of exactly 8. The
+    // absolute size is far below any verdict, but it meant the saturation
+    // semantics were a property of the lane count rather than the algorithm.
+    std::vector<double> logits(9, -709.0);
+    logits[0] = 0.0;
+    EXPECT_DOUBLE_EQ(kernels::configurational_entropy_avx2(logits.data(), logits.size()),
+                     kernels::configurational_entropy_scalar(logits.data(), logits.size()));
+}
+#endif
+
 #if defined(SHANNON_USE_OPENMP)
 TEST(OmpKernels, NegInfMaskedLogits) {
     const double ninf = -std::numeric_limits<double>::infinity();

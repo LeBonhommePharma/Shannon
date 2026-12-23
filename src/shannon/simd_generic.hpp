@@ -213,7 +213,11 @@ template <class V>
     const V n1 = abi::floor(n * V(0.5));
     const V n2 = n - n1;
     V res = p * generic_detail::pow2_half(n1) * generic_detail::pow2_half(n2);
+    // Saturate both ends, and keep a NaN input NaN (AVX2/AVX-512/NEON return
+    // +0.0 for a NaN input today; this path returned NaN — now all agree).
     abi::where(x < V(kExpFlush), res) = V(0.0);
+    abi::where(x > V(kExpOverflow), res) = V(__builtin_inf());
+    abi::where(!(x == x), res) = x;
     return res;
 }
 

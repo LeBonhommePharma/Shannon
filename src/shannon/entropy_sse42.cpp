@@ -7,6 +7,7 @@
 #include "shannon/entropy.hpp"
 #include "shannon/entropy_algorithm.hpp"
 #include "shannon/config.hpp"
+#include "shannon/simd_exp.hpp"  // simd::detail::kExpFlush
 
 #include <cmath>
 #include <cstddef>
@@ -40,10 +41,15 @@ struct Sse42Traits {
     [[nodiscard]] static vec fmadd(vec a, vec b, vec c) noexcept {
         return _mm_add_pd(_mm_mul_pd(a, b), c);
     }
+    // libm per lane, saturated at both ends exactly like simd_exp.hpp so this
+    // backend agrees element-for-element with AVX2/AVX-512/NEON/std_simd.
     [[nodiscard]] static vec exp(vec x) noexcept {
         alignas(16) double sh_arr[2];
         _mm_store_pd(sh_arr, x);
-        return _mm_set_pd(std::exp(sh_arr[1]), std::exp(sh_arr[0]));
+        for (double& v : sh_arr) {
+            v = (v < simd::detail::kExpFlush) ? 0.0 : std::exp(v);
+        }
+        return _mm_set_pd(sh_arr[1], sh_arr[0]);
     }
     [[nodiscard]] static vec select_finite(vec x, vec v) noexcept {
         const vec ax = _mm_andnot_pd(_mm_set1_pd(-0.0), x);

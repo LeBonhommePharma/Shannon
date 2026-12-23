@@ -149,6 +149,35 @@ TEST(SimdExpAvx512, DeepNegativeSaturatesToZero) {
         EXPECT_FALSE(std::signbit(eval_avx512(x))) << "must be +0, x=" << x;
     }
 }
+TEST(SimdExpAvx512, PositiveOverflowSaturatesToInf) {
+    if (!cpu_has_avx512f()) GTEST_SKIP() << "host CPU lacks AVX512F";
+    // Regression for the positive half of the 2^n exponent-bit trick. For
+    // x > ~1419.56 the injected n1+1023 overflows the 11-bit exponent field and
+    // spills into the sign bit. Before the kExpOverflow clamp this returned
+    // -NaN at 1420, +0.0 at 1500, 1.16e-300 at 2148.5 and 1.04e+308 at 190931 —
+    // finite values inside the band the entropy kernels' p > kEpsilon mask
+    // accepts, so a malformed positive logprob made the vector backends report
+    // 2.625 bits where scalar and OpenMP reported 0.0 on the same input.
+    // kExpFlush already guarded the symmetric negative failure.
+    for (double x : {710.0, 1420.0, 1500.0, 2148.5, 190931.0, 1e300,
+                     std::numeric_limits<double>::infinity()}) {
+        EXPECT_TRUE(std::isinf(eval_avx512(x))) << "x=" << x;
+        EXPECT_FALSE(std::signbit(eval_avx512(x))) << "must be +Inf, x=" << x;
+    }
+}
+TEST(SimdExpAvx512, NaNInputStaysNaN) {
+    if (!cpu_has_avx512f()) GTEST_SKIP() << "host CPU lacks AVX512F";
+    // The entropy kernels mask NaN lanes on the *input*, so the value here is
+    // discarded either way; pinning it keeps every backend telling the same
+    // story about a poisoned lane instead of one returning +0.0 and another NaN.
+    EXPECT_TRUE(std::isnan(eval_avx512(std::numeric_limits<double>::quiet_NaN())));
+}
+TEST(SimdExpAvx512, FiniteJustBelowOverflow) {
+    if (!cpu_has_avx512f()) GTEST_SKIP() << "host CPU lacks AVX512F";
+    // The clamp must not eat the top of the representable range.
+    EXPECT_TRUE(std::isfinite(eval_avx512(700.0)));
+    EXPECT_NEAR(eval_avx512(700.0), std::exp(700.0), std::exp(700.0) * 1e-12);
+}
 TEST(SimdExpAvx512, NoNaNAnywhereOnNegativeDomain) {
     if (!cpu_has_avx512f()) GTEST_SKIP() << "host CPU lacks AVX512F";
     for (double x = 0.0; x >= -1000.0; x -= 0.7) {
@@ -194,6 +223,35 @@ TEST(SimdExpAvx2, DeepNegativeSaturatesToZero) {
         EXPECT_EQ(eval_avx2(x), 0.0) << "x=" << x;
         EXPECT_FALSE(std::signbit(eval_avx2(x))) << "must be +0, x=" << x;
     }
+}
+TEST(SimdExpAvx2, PositiveOverflowSaturatesToInf) {
+    if (!cpu_has_avx2()) GTEST_SKIP() << "host CPU lacks AVX2";
+    // Regression for the positive half of the 2^n exponent-bit trick. For
+    // x > ~1419.56 the injected n1+1023 overflows the 11-bit exponent field and
+    // spills into the sign bit. Before the kExpOverflow clamp this returned
+    // -NaN at 1420, +0.0 at 1500, 1.16e-300 at 2148.5 and 1.04e+308 at 190931 —
+    // finite values inside the band the entropy kernels' p > kEpsilon mask
+    // accepts, so a malformed positive logprob made the vector backends report
+    // 2.625 bits where scalar and OpenMP reported 0.0 on the same input.
+    // kExpFlush already guarded the symmetric negative failure.
+    for (double x : {710.0, 1420.0, 1500.0, 2148.5, 190931.0, 1e300,
+                     std::numeric_limits<double>::infinity()}) {
+        EXPECT_TRUE(std::isinf(eval_avx2(x))) << "x=" << x;
+        EXPECT_FALSE(std::signbit(eval_avx2(x))) << "must be +Inf, x=" << x;
+    }
+}
+TEST(SimdExpAvx2, NaNInputStaysNaN) {
+    if (!cpu_has_avx2()) GTEST_SKIP() << "host CPU lacks AVX2";
+    // The entropy kernels mask NaN lanes on the *input*, so the value here is
+    // discarded either way; pinning it keeps every backend telling the same
+    // story about a poisoned lane instead of one returning +0.0 and another NaN.
+    EXPECT_TRUE(std::isnan(eval_avx2(std::numeric_limits<double>::quiet_NaN())));
+}
+TEST(SimdExpAvx2, FiniteJustBelowOverflow) {
+    if (!cpu_has_avx2()) GTEST_SKIP() << "host CPU lacks AVX2";
+    // The clamp must not eat the top of the representable range.
+    EXPECT_TRUE(std::isfinite(eval_avx2(700.0)));
+    EXPECT_NEAR(eval_avx2(700.0), std::exp(700.0), std::exp(700.0) * 1e-12);
 }
 TEST(SimdExpAvx2, NoNaNAnywhereOnNegativeDomain) {
     if (!cpu_has_avx2()) GTEST_SKIP() << "host CPU lacks AVX2";
@@ -288,6 +346,41 @@ TEST(SimdExpGeneric, DeepNegativeSaturatesToZero) {
         EXPECT_EQ(eval_generic_exp(x), 0.0) << "x=" << x;
         EXPECT_FALSE(std::signbit(eval_generic_exp(x))) << "must be +0, x=" << x;
     }
+}
+TEST(SimdExpGeneric, PositiveOverflowSaturatesToInf) {
+    if (!generic_native_runnable()) {
+        GTEST_SKIP() << "host cannot execute native_simd width";
+    }
+    // Regression for the positive half of the 2^n exponent-bit trick. For
+    // x > ~1419.56 the injected n1+1023 overflows the 11-bit exponent field and
+    // spills into the sign bit. Before the kExpOverflow clamp this returned
+    // -NaN at 1420, +0.0 at 1500, 1.16e-300 at 2148.5 and 1.04e+308 at 190931 —
+    // finite values inside the band the entropy kernels' p > kEpsilon mask
+    // accepts, so a malformed positive logprob made the vector backends report
+    // 2.625 bits where scalar and OpenMP reported 0.0 on the same input.
+    // kExpFlush already guarded the symmetric negative failure.
+    for (double x : {710.0, 1420.0, 1500.0, 2148.5, 190931.0, 1e300,
+                     std::numeric_limits<double>::infinity()}) {
+        EXPECT_TRUE(std::isinf(eval_generic_exp(x))) << "x=" << x;
+        EXPECT_FALSE(std::signbit(eval_generic_exp(x))) << "must be +Inf, x=" << x;
+    }
+}
+TEST(SimdExpGeneric, NaNInputStaysNaN) {
+    if (!generic_native_runnable()) {
+        GTEST_SKIP() << "host cannot execute native_simd width";
+    }
+    // The entropy kernels mask NaN lanes on the *input*, so the value here is
+    // discarded either way; pinning it keeps every backend telling the same
+    // story about a poisoned lane instead of one returning +0.0 and another NaN.
+    EXPECT_TRUE(std::isnan(eval_generic_exp(std::numeric_limits<double>::quiet_NaN())));
+}
+TEST(SimdExpGeneric, FiniteJustBelowOverflow) {
+    if (!generic_native_runnable()) {
+        GTEST_SKIP() << "host cannot execute native_simd width";
+    }
+    // The clamp must not eat the top of the representable range.
+    EXPECT_TRUE(std::isfinite(eval_generic_exp(700.0)));
+    EXPECT_NEAR(eval_generic_exp(700.0), std::exp(700.0), std::exp(700.0) * 1e-12);
 }
 TEST(SimdLog2Generic, MaxRelativeErrorUnder1e12) {
     if (!generic_native_runnable()) {

@@ -1996,6 +1996,85 @@ TEST(TurboQuant, QuantizeDequantize) {
     EXPECT_LT(mse, 2.0);
 }
 
+TEST(TurboQuant, QuantizedEntropyTracksFullPrecision) {
+    // entropy_quantized used to histogram codebook cell occupancy rather than
+    // the distribution, which inverted the two cases that matter: a maximum
+    // entropy input has no spread, so every element landed in one cell and the
+    // occupancy entropy was 0, while a one-hot input occupied two cells and
+    // scored above it. Measured at 4 bits, n = 128000: uniform logits gave
+    // 0.000000 against a true 16.965784, and a one-hot gave 0.000144 against a
+    // true 0.0. The quantity is now the same configurational entropy the
+    // full-precision kernel computes, so the two are comparable.
+    std::vector<double> uniform(4096, 0.0);
+    std::vector<double> one_hot(4096, -1000.0);
+    one_hot[0] = 0.0;
+
+    const double h_uniform_full = kernels::configurational_entropy_scalar(
+        uniform.data(), uniform.size());
+    const double h_one_hot_full = kernels::configurational_entropy_scalar(
+        one_hot.data(), one_hot.size());
+    const double h_uniform_q = quant::quantized_entropy(uniform.data(), uniform.size(), 4);
+    const double h_one_hot_q = quant::quantized_entropy(one_hot.data(), one_hot.size(), 4);
+
+    EXPECT_NEAR(h_uniform_full, std::log2(4096.0), 1e-10);
+    EXPECT_NEAR(h_one_hot_full, 0.0, 1e-10);
+
+    // The ordering the detector depends on: spread reads high, collapse low.
+    EXPECT_GT(h_uniform_q, h_one_hot_q);
+    // And the quantized value is in the same units as the full-precision one.
+    EXPECT_GT(h_uniform_q, 0.5 * h_uniform_full);
+    EXPECT_LT(h_one_hot_q, 1.0);
+}
+
+TEST(TurboQuant, OccupancyEntropyIsTheOldQuantityAndBounded) {
+    // Kept under a name that says what it is. Bounded by `bits` regardless of n,
+    // and 0 for a zero-spread input, which is why it must never be compared
+    // against a threshold calibrated in distribution bits.
+    std::vector<double> uniform(1024, 0.0);
+    auto cb = quant::build_codebook(uniform.data(), uniform.size(), 4);
+    auto qd = quant::quantize(uniform.data(), uniform.size(), cb);
+    const double occupancy = quant::codebook_occupancy_entropy(qd);
+    EXPECT_GE(occupancy, 0.0);
+    EXPECT_LE(occupancy, 4.0);
+    EXPECT_NEAR(occupancy, 0.0, 1e-12) << "zero spread puts every element in one cell";
+}
+
+TEST(TurboQuant, NaNAtIndexZeroDoesNotPoisonTheCodebook) {
+    // The min/max scan seeded vmin/vmax from values[0] and started the isfinite
+    // guard at i = 1, so a NaN at index 0 made every centroid NaN, every
+    // comparison in quantize() false, and the whole input land in cell 0.
+    std::vector<double> vals(64, 0.0);
+    for (std::size_t i = 0; i < vals.size(); ++i) vals[i] = static_cast<double>(i);
+    vals[0] = std::numeric_limits<double>::quiet_NaN();
+
+    auto cb = quant::build_codebook(vals.data(), vals.size(), 4);
+    for (double c : cb.centroids) {
+        EXPECT_FALSE(std::isnan(c)) << "a NaN at index 0 must not reach the centroids";
+    }
+    EXPECT_TRUE(std::isfinite(cb.scale));
+    EXPECT_TRUE(std::isfinite(cb.offset));
+    EXPECT_GT(cb.scale, 0.0);
+}
+
+TEST(TurboQuant, DefaultCodebookAndEmptyInputAreSafe) {
+    // bits/levels/scale/offset had no default initializers, and build_codebook
+    // returned before assigning scale and offset when n == 0.
+    quant::Codebook fresh{};
+    EXPECT_EQ(fresh.levels, 1 << kDefaultTurboQuantBits);
+    EXPECT_EQ(fresh.scale, 1.0);
+    EXPECT_EQ(fresh.offset, 0.0);
+
+    auto empty = quant::build_codebook(nullptr, 0, 4);
+    EXPECT_EQ(empty.levels, 16);
+    EXPECT_EQ(empty.scale, 1.0);
+    EXPECT_EQ(empty.offset, 0.0);
+    EXPECT_EQ(empty.centroids.size(), 16u);
+
+    std::vector<double> all_nan(8, std::numeric_limits<double>::quiet_NaN());
+    auto nan_cb = quant::build_codebook(all_nan.data(), all_nan.size(), 4);
+    for (double c : nan_cb.centroids) EXPECT_FALSE(std::isnan(c));
+}
+
 TEST(TurboQuant, EntropyBounded) {
     std::vector<double> uniform(16, 0.0);
     for (int i = 0; i < 16; ++i) uniform[i] = static_cast<double>(i);

@@ -63,6 +63,7 @@ struct LogitSupport {
     return s;
 }
 
+
 }  // namespace detail
 
 template <typename Traits>

@@ -84,11 +84,43 @@ struct CollapseResult {
                                     // has_value() before dereferencing;
                                     // serialises as null in handrail JSON,
                                     // and the Python tier reports None.
+    bool   malformed;        // the input was corrupt and the token was
+                             // EXCLUDED: not written into the window, so mean
+                             // and std are the unchanged baseline, delta is
+                             // 0.0, `entropy` carries no reading and nothing
+                             // fires. See "Malformed input" below.
     bool   collapsed;        // delta < threshold && window full
-    std::size_t token_index; // 0-based token counter
+    std::size_t token_index; // 0-based token counter; an excluded token does
+                             // not advance it
     Backend used_backend;    // backend that computed entropy
 };
 ```
+
+### Malformed input
+
+Three readings are legitimate and are computed as what they are:
+
+| input | `add_logits` | `add_probs` | `add_logprobs` |
+|---|---|---|---|
+| `-inf` | masked token: H over the live support | **excluded** (negative probability) | masked token |
+| `+inf` | certain token: H = 0 bits, truly | **excluded** (probability above 1) | **excluded** (probability above 1) |
+| `NaN` | **excluded** | **excluded** | **excluded** |
+| empty | raises `ValueError` | raises `ValueError` | raises `ValueError` |
+
+An excluded token leaves the detector's window untouched and increments
+`CollapseDetector::malformed_count()` (`malformed_count` in Python). It is the
+only record that the token arrived, which is the point: a NaN used to be
+dropped lane-wise by the `p > kEpsilon` guard and read *exactly* as a properly
+masked token, so a corrupt stream passed for a healthy one with no trace. A
+positive logprob went the other way and read as 0 bits, i.e. as a total
+collapse, which then depressed the window mean and raised the bar for the next
+genuine drop.
+
+Until this changed, the Python tier raised `ValueError` on every non-finite
+element, including a `-inf` masked token, which the C++ tier has always handled.
+So the two tiers disagreed on any masked vocabulary. They now agree exactly, on
+all four rows; `tests/python/test_detector.py::TestInputPolicy` pins the table
+above on both backends.
 
 ### `HandrailConfig`
 

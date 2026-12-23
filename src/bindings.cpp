@@ -410,6 +410,7 @@ PYBIND11_MODULE(_core, m) {
         .def_readonly("oscillating",  &shannon::CollapseResult::oscillating)
         .def_readonly("event",        &shannon::CollapseResult::event)
         .def_readonly("token_index",  &shannon::CollapseResult::token_index)
+        .def_readonly("malformed",    &shannon::CollapseResult::malformed)
         .def_property_readonly("used_backend",
             [](const shannon::CollapseResult& r) {
                 return shannon::enum_code(r.used_backend);
@@ -422,7 +423,8 @@ PYBIND11_MODULE(_core, m) {
                     + ", z_score=" + (r.z_score.has_value()
                         ? std::to_string(*r.z_score) : std::string("None"))
                     + ", collapsed=" + (r.collapsed ? std::string("True") : std::string("False"))
-                    + ", token_index=" + std::to_string(r.token_index) + ")";
+                    + ", token_index=" + std::to_string(r.token_index)
+                    + (r.malformed ? ", malformed=True" : "") + ")";
             });
 
     py::class_<shannon::CollapseDetector>(m, "CollapseDetector")
@@ -498,6 +500,8 @@ PYBIND11_MODULE(_core, m) {
         .def("set_max_trace_size", &shannon::CollapseDetector::set_max_trace_size)
         .def("reset", &shannon::CollapseDetector::reset)
         .def_property_readonly("token_count", &shannon::CollapseDetector::token_count)
+        .def_property_readonly("malformed_count",
+                               &shannon::CollapseDetector::malformed_count)
         .def_property_readonly("oscillation_window",
             &shannon::CollapseDetector::oscillation_window)
         .def_property_readonly("trace",

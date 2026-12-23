@@ -57,6 +57,11 @@ private:
     // returned, so at any token rate above 1/cooldown the escalation ladder
     // could not reach its second rung.
     static constexpr std::size_t kActionKinds = 7;
+    // An eighth action would otherwise be silently suppressed: claim_cooldown
+    // returns false for kind >= kActionKinds, so the action would never fire
+    // and nothing would fail to compile.
+    static_assert(static_cast<std::size_t>(HandrailAction::CALLBACK) + 1 == kActionKinds,
+                  "kActionKinds must equal the number of HandrailAction enumerators");
     std::array<std::chrono::steady_clock::time_point, kActionKinds>
         last_action_time_by_kind_;
     Callback callback_;

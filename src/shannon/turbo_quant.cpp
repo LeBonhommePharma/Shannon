@@ -6,6 +6,8 @@
 // Apache-2.0 © 2026 Le Bonhomme Pharma
 #include "shannon/turbo_quant.hpp"
 
+#include "shannon/entropy.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -21,16 +23,27 @@ Codebook build_codebook(const double* values, std::size_t n, int bits) {
     cb.bits = bits;
     cb.levels = 1 << bits;
     cb.centroids.resize(cb.levels);
+    cb.offset = 0.0;
+    cb.scale = 1.0;
 
-    if (n == 0) return cb;
+    if (n == 0 || values == nullptr) return cb;
 
-    // Find min/max
-    double vmin = values[0];
-    double vmax = values[0];
-    for (std::size_t i = 1; i < n; ++i) {
+    // Find min/max over the FINITE support. The scan used to seed vmin/vmax
+    // from values[0] and start the isfinite guard at i = 1, so a NaN at index 0
+    // poisoned both bounds, every centroid became NaN, every comparison in
+    // quantize() was false, and the whole input landed in cell 0.
+    double vmin = std::numeric_limits<double>::infinity();
+    double vmax = -std::numeric_limits<double>::infinity();
+    bool any_finite = false;
+    for (std::size_t i = 0; i < n; ++i) {
         if (!std::isfinite(values[i])) continue;
+        any_finite = true;
         if (values[i] < vmin) vmin = values[i];
         if (values[i] > vmax) vmax = values[i];
+    }
+    if (!any_finite) {
+        for (int i = 0; i < cb.levels; ++i) cb.centroids[i] = 0.0;
+        return cb;
     }
 
     cb.offset = vmin;
@@ -48,6 +61,11 @@ Codebook build_codebook(const double* values, std::size_t n, int bits) {
         std::vector<int> counts(cb.levels, 0);
 
         for (std::size_t i = 0; i < n; ++i) {
+            // Skip non-finite values here too, not only in the min/max scan.
+            // For a NaN every distance comparison is false, so best stays 0 and
+            // `sums[0] += NaN` poisons centroid 0 — which put the whole input
+            // in cell 0 and made the reported entropy 0.0.
+            if (!std::isfinite(values[i])) continue;
             int best = 0;
             double best_dist = std::abs(values[i] - cb.centroids[0]);
             for (int j = 1; j < cb.levels; ++j) {
@@ -106,15 +124,29 @@ std::vector<double> dequantize(const QuantizedDistribution& qd) {
     return result;
 }
 
-// ─── Entropy on quantized indices ────────────────────────────────────────────
+// ─── Entropy of the quantized distribution ───────────────────────────────────
 //
-// Fast histogram-based entropy: count occurrences of each index,
-// compute H = -Σ (count_k / N) * log2(count_k / N)
+// Dequantize, then evaluate the same configurational entropy as the
+// full-precision kernel, so the two are comparable. See the note in
+// turbo_quant.hpp for what this returned before and why it was inverted.
 
 double entropy_quantized(const QuantizedDistribution& qd) {
-    if (qd.n == 0) return 0.0;
+    if (qd.n <= 1) return 0.0;
+    const std::vector<double> recovered = dequantize(qd);
+    if (recovered.size() <= 1) return 0.0;
+    return kernels::configurational_entropy_scalar(recovered.data(), recovered.size());
+}
 
-    std::vector<int> counts(qd.codebook.levels, 0);
+// ─── Codebook cell-occupancy entropy ─────────────────────────────────────────
+//
+// Histogram of how many elements landed in each cell:
+// H = -Σ (count_k / N) * log2(count_k / N). A property of the quantizer, not of
+// the distribution; bounded above by `bits`.
+
+double codebook_occupancy_entropy(const QuantizedDistribution& qd) {
+    if (qd.n == 0 || qd.codebook.levels <= 0) return 0.0;
+
+    std::vector<int> counts(static_cast<std::size_t>(qd.codebook.levels), 0);
     for (std::size_t i = 0; i < qd.n; ++i) {
         counts[qd.indices[i]]++;
     }

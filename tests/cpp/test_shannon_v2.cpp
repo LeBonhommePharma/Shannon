@@ -129,6 +129,83 @@ TEST(EntropyCrossCheck, DeterministicPeak) {
     EXPECT_NEAR(h, 0.0, 1e-14);
 }
 
+// ─── Entropy ground truth ───────────────────────────────────────────────────
+//
+// Every other entropy assertion in this file lands on the uniform (log2 n) or
+// the degenerate (0 / 1) manifold, where Shannon, Renyi-2, Renyi-1/2 and
+// min-entropy all take the same value — so the suite could not tell them
+// apart. Measured on 9fcd0b6: substituting Renyi-2 for Shannon in all three
+// templates of entropy_algorithm.hpp left 197/197 tests passing. Nothing here
+// pinned the formula; the SIMD suites pin each kernel against the scalar one,
+// and all of them instantiate the same shared template, so a wrong formula is
+// wrong everywhere and agrees with itself.
+//
+// These references are non-uniform and non-degenerate, so their value is
+// different for every Renyi order:
+//
+//   H(.1,.2,.3,.4)    = 1.8464393446710154  (Renyi-2 1.736965594166, Hmin 1.321928094887)
+//   H(.7,.3)          = 0.8812908992306927  (Renyi-2 0.785875194647, Hmin 0.514573172830)
+//   H((i+1)/91, i<13) = 3.4698451067186610  (Renyi-2 3.337869638756, Hmin 2.807354922058)
+//
+// The 13-element case is deliberately an odd length above 8, so every vector
+// backend runs full-width bodies and a scalar tail against a pinned number.
+
+namespace {
+
+inline std::vector<double> ground_truth_probs_4() { return {0.1, 0.2, 0.3, 0.4}; }
+inline std::vector<double> ground_truth_probs_2() { return {0.7, 0.3}; }
+
+inline std::vector<double> ground_truth_probs_13() {
+    std::vector<double> p(13);
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        p[i] = static_cast<double>(i + 1) / 91.0;
+    }
+    return p;
+}
+
+inline constexpr double kGroundTruthBits4  = 1.8464393446710154;
+inline constexpr double kGroundTruthBits2  = 0.8812908992306927;
+inline constexpr double kGroundTruthBits13 = 3.4698451067186610;
+
+inline std::vector<double> ground_truth_logs(const std::vector<double>& p) {
+    std::vector<double> lp(p.size());
+    for (std::size_t i = 0; i < p.size(); ++i) lp[i] = std::log(p[i]);
+    return lp;
+}
+
+}  // namespace
+
+TEST(EntropyGroundTruth, ProbsPinnedToReference) {
+    const auto p4 = ground_truth_probs_4();
+    EXPECT_NEAR(kernels::entropy_from_probs_scalar(p4.data(), p4.size()),
+                kGroundTruthBits4, 1e-14);
+    const auto p2 = ground_truth_probs_2();
+    EXPECT_NEAR(kernels::entropy_from_probs_scalar(p2.data(), p2.size()),
+                kGroundTruthBits2, 1e-14);
+    const auto p13 = ground_truth_probs_13();
+    EXPECT_NEAR(kernels::entropy_from_probs_scalar(p13.data(), p13.size()),
+                kGroundTruthBits13, 1e-14);
+}
+
+TEST(EntropyGroundTruth, LogitsPinnedToReference) {
+    const auto l4 = ground_truth_logs(ground_truth_probs_4());
+    EXPECT_NEAR(kernels::configurational_entropy_scalar(l4.data(), l4.size()),
+                kGroundTruthBits4, 1e-13);
+    const auto l13 = ground_truth_logs(ground_truth_probs_13());
+    EXPECT_NEAR(kernels::configurational_entropy_scalar(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-13);
+}
+
+TEST(EntropyGroundTruth, LogprobsPinnedToReference) {
+    const auto l4 = ground_truth_logs(ground_truth_probs_4());
+    EXPECT_NEAR(kernels::entropy_from_logprobs_scalar(l4.data(), l4.size()),
+                kGroundTruthBits4, 1e-13);
+    const auto l13 = ground_truth_logs(ground_truth_probs_13());
+    EXPECT_NEAR(kernels::entropy_from_logprobs_scalar(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-13);
+}
+
+
 // ─── Expansion detection tests ─────────────────────────────────────────────
 
 TEST(ExpansionDetection, DetectsSuddenExpansion) {
@@ -801,6 +878,97 @@ TEST(OmpKernels, PosInfLogitIsCertain) {
 }
 #endif
 
+// ─── Entropy ground truth, per backend ──────────────────────────────────────
+//
+// The MatchesScalar* suites above compare a vector kernel with the scalar one.
+// That catches divergence between backends and cannot catch a formula they
+// share. These pin each backend to the same independently-derived numbers as
+// EntropyGroundTruth, so a wrong formula fails on every ISA rather than
+// agreeing with itself.
+
+#if defined(SHANNON_USE_SSE42) && (defined(__x86_64__) || defined(_M_X64))
+TEST(Sse42Kernels, GroundTruthConfigurational) {
+    if (!cpu_has_sse42()) GTEST_SKIP() << "host CPU lacks SSE4.2";
+    const auto l13 = ground_truth_logs(ground_truth_probs_13());
+    EXPECT_NEAR(kernels::configurational_entropy_sse42(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+}
+#endif
+
+#if defined(SHANNON_USE_AVX2) && (defined(__x86_64__) || defined(_M_X64))
+TEST(Avx2Kernels, GroundTruthEntropies) {
+    if (!cpu_has_avx2()) GTEST_SKIP() << "host CPU lacks AVX2";
+    const auto p13 = ground_truth_probs_13();
+    const auto l13 = ground_truth_logs(p13);
+    EXPECT_NEAR(kernels::entropy_from_probs_avx2(p13.data(), p13.size()),
+                kGroundTruthBits13, 1e-12);
+    EXPECT_NEAR(kernels::configurational_entropy_avx2(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+    EXPECT_NEAR(kernels::entropy_from_logprobs_avx2(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+}
+#endif
+
+#if defined(SHANNON_USE_AVX512) && (defined(__x86_64__) || defined(_M_X64))
+TEST(Avx512Kernels, GroundTruthEntropies) {
+    if (!cpu_has_avx512f()) GTEST_SKIP() << "host CPU lacks AVX-512F";
+    const auto p13 = ground_truth_probs_13();
+    const auto l13 = ground_truth_logs(p13);
+    EXPECT_NEAR(kernels::entropy_from_probs_avx512(p13.data(), p13.size()),
+                kGroundTruthBits13, 1e-12);
+    EXPECT_NEAR(kernels::configurational_entropy_avx512(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+    EXPECT_NEAR(kernels::entropy_from_logprobs_avx512(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+}
+#endif
+
+TEST(StdSimdKernels, GroundTruthEntropies) {
+    if (!kernels::std_simd_kernels_built()) {
+        GTEST_SKIP() << "std::simd kernels not built (stub flavor)";
+    }
+#if defined(SHANNON_STD_SIMD_REQUIRES_AVX2) && (defined(__x86_64__) || defined(_M_X64))
+    if (!cpu_has_avx2()) GTEST_SKIP() << "host CPU lacks AVX2";
+#endif
+    const auto p13 = ground_truth_probs_13();
+    const auto l13 = ground_truth_logs(p13);
+    EXPECT_NEAR(kernels::entropy_from_probs_std_simd(p13.data(), p13.size()),
+                kGroundTruthBits13, 1e-12);
+    EXPECT_NEAR(kernels::configurational_entropy_std_simd(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+    EXPECT_NEAR(kernels::entropy_from_logprobs_std_simd(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+}
+
+#if defined(SHANNON_USE_OPENMP)
+// The OpenMP path is the one kernel that re-implements the reduction instead of
+// instantiating the shared template, so it is the most likely to diverge and
+// the only one with no non-uniform test before this one.
+TEST(OmpKernels, GroundTruthEntropies) {
+    const auto p13 = ground_truth_probs_13();
+    const auto l13 = ground_truth_logs(p13);
+    EXPECT_NEAR(kernels::entropy_from_probs_omp(p13.data(), p13.size()),
+                kGroundTruthBits13, 1e-12);
+    EXPECT_NEAR(kernels::configurational_entropy_omp(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+    EXPECT_NEAR(kernels::entropy_from_logprobs_omp(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+}
+
+TEST(OmpKernels, MatchesScalarOnNonUniformInput) {
+    // sine_logits() lives in the x86-only helper namespace, so generate here
+    // instead: this test must build and run on every platform that has OpenMP.
+    std::vector<double> logits(4096);
+    for (std::size_t i = 0; i < logits.size(); ++i) {
+        logits[i] = std::sin(static_cast<double>(i) * 0.17) * 3.0;
+    }
+    EXPECT_NEAR(kernels::configurational_entropy_omp(logits.data(), logits.size()),
+                kernels::configurational_entropy_scalar(logits.data(), logits.size()),
+                1e-10);
+}
+#endif
+
+
 TEST(UnifiedDispatch, NullptrNonzeroIsInvalidArgs) {
     auto& d = dispatch::UnifiedDispatch::instance();
     d.detect();
@@ -911,6 +1079,18 @@ TEST(UnifiedDispatch, NeonOverrideProbsAndLogprobs) {
     EXPECT_EQ(r.used_backend, Backend::NEON);
     EXPECT_NEAR(h, 2.0, 1e-10);
 }
+
+TEST(NeonKernels, GroundTruthEntropies) {
+    const auto p13 = ground_truth_probs_13();
+    const auto l13 = ground_truth_logs(p13);
+    EXPECT_NEAR(kernels::entropy_from_probs_neon(p13.data(), p13.size()),
+                kGroundTruthBits13, 1e-12);
+    EXPECT_NEAR(kernels::configurational_entropy_neon(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+    EXPECT_NEAR(kernels::entropy_from_logprobs_neon(l13.data(), l13.size()),
+                kGroundTruthBits13, 1e-12);
+}
+
 #endif  // SHANNON_USE_NEON
 
 TEST(HardwareDetect, NeonReportedOnArm) {

@@ -81,6 +81,39 @@ class TestEntropyFromLogprobs:
 
 
 class TestShannonCollapseDetector:
+    def test_threshold_means_its_own_drop_at_every_window_size(self):
+        """A -3.2 bit threshold fires on a 3.2 bit drop, at any window size.
+
+        The twin of ThresholdMeansItsOwnDropAtEveryWindowSize in
+        tests/cpp/test_shannon_v2.cpp. h used to be folded into the mean it was
+        compared against, diluting delta by (W-1)/W, so the threshold only meant
+        what it said at no window size at all.
+        """
+        baseline, threshold, margin = 6.0, -3.2, 1e-6
+        for window in (4, 8, 16, 32):
+            firing = ShannonCollapseDetector(window_size=window, threshold=threshold)
+            for _ in range(window):
+                assert not firing.push_entropy(baseline).collapsed
+            tripped = firing.push_entropy(baseline + threshold - margin)
+            assert tripped.collapsed, f"no fire at window {window}"
+            assert abs(tripped.delta - (threshold - margin)) < 1e-12
+
+            quiet = ShannonCollapseDetector(window_size=window, threshold=threshold)
+            for _ in range(window):
+                quiet.push_entropy(baseline)
+            held = quiet.push_entropy(baseline + threshold + margin)
+            assert not held.collapsed, f"fired short of the threshold at window {window}"
+
+    def test_window_mean_excludes_the_current_token(self):
+        """window_mean is the baseline before this token, so delta is a true drop."""
+        det = ShannonCollapseDetector(window_size=4, threshold=-3.2)
+        for h in (2.0, 4.0, 6.0):
+            det.push_entropy(h)
+        r = det.push_entropy(100.0)
+        assert abs(r.window_mean - 4.0) < 1e-12   # mean(2, 4, 6)
+        assert abs(r.delta - 96.0) < 1e-12
+        assert abs((r.entropy - r.window_mean) - r.delta) < 1e-12
+
     def test_basic_flow(self):
         det = ShannonCollapseDetector(window_size=4, threshold=-2.0)
         uniform = np.zeros(8)  # log2(8) = 3 bits
@@ -179,7 +212,31 @@ class TestSyntheticPatterns:
         spike[0] = 100.0
         result = det.add_logits(spike)
         assert result.collapsed
-        assert result.z_score < -2.0
+        # z_score reads 0.0, and this asserted < -2.0 before the baseline stopped
+        # including the token being judged. Every sample here is log2(1000), so
+        # the prior variance is exactly zero and "how unusual is h" has no finite
+        # answer; the std > 1e-12 guard returns 0.0. The old reading was not a
+        # z-score either: the variance was non-zero only because the collapsing
+        # sample had been folded into its own reference distribution. See
+        # CollapseDetector.CollapseOnAbruptDrop in tests/cpp/test_shannon_v2.cpp.
+        assert result.z_score == 0.0
+        assert result.delta < -3.0
+
+    def test_z_score_measures_the_drop_against_a_varying_baseline(self):
+        """The twin of ZScoreMeasuresTheDropAgainstAVaryingBaseline in C++.
+
+        Kept so the flat-baseline case above cannot become z_score's only
+        coverage in this tier.
+        """
+        det = ShannonCollapseDetector(window_size=4, threshold=-2.0)
+        for h in (10.0, 9.0, 11.0, 10.0):
+            det.push_entropy(h)
+        r = det.push_entropy(2.0)
+        assert r.collapsed
+        assert abs(r.window_mean - 10.0) < 1e-12   # mean(9, 11, 10)
+        assert abs(r.window_std - 1.0) < 1e-12
+        assert abs(r.delta - (-8.0)) < 1e-12
+        assert abs(r.z_score - (-8.0)) < 1e-12
 
     def test_no_false_positive_stable(self):
         """Stable entropy should not trigger false collapses."""
@@ -760,8 +817,9 @@ class TestOscillationHistoryIsChronological:
 class TestWindowStatisticsAreNumericallyIdentical:
     """One arithmetic, two languages -- verified at an exact-threshold boundary.
 
-    The 9-token stream below was found by fuzzing: at token 8 the window
-    [0, 2, 8, 10, 12, 12, 5] has an exact mean of 7, so delta is exactly the
+    The 9-token stream below was found by fuzzing: at token 8 the window holds
+    [0, 2, 3, 9, 12, 16, 5], whose baseline -- the six samples before the token
+    being judged -- has a Welford mean of exactly 7.0, so delta is exactly the
     -2.0 threshold and the verdict is decided by the last bit of the mean. The
     old Python running-sum mean returned exactly 7.0 there while the C++
     Welford returned 7.000000000000001 -- same window, different summation,
@@ -777,7 +835,13 @@ class TestWindowStatisticsAreNumericallyIdentical:
     """
 
     PARAMS = dict(window_size=7, threshold=-2.0, expansion_threshold=2.0, oscillation_window=3)
-    STREAM = [5.0, 3.0, 0.0, 2.0, 8.0, 10.0, 12.0, 12.0, 5.0]
+    # Re-derived when the baseline stopped including the token being judged. The
+    # previous stream put its exact-mean-of-7 over the seven samples INCLUDING
+    # token 8, so once the judged token was excluded the delta no longer landed on
+    # the threshold and the boundary this class exists to probe was gone. These
+    # six baseline samples carry a Welford mean of exactly 7.0 in that ring order,
+    # restoring an exact -2.0 delta.
+    STREAM = [5.0, 3.0, 0.0, 2.0, 3.0, 9.0, 12.0, 16.0, 5.0]
 
     def _run(self, backend):
         det = ShannonCollapseDetector(**self.PARAMS)
@@ -800,7 +864,9 @@ class TestWindowStatisticsAreNumericallyIdentical:
     def test_variance_is_the_sample_variance(self, backend):
         # Pins the (n-1) denominator that C++ always used and Python did not.
         results = self._run(backend)
-        window = self.STREAM[2:9]  # the 7 samples in the window at token 8
+        # The baseline at token 8: the six samples before it, excluding the token
+        # being judged. The ring holds STREAM[2:9]; STREAM[8] is the judged token.
+        window = self.STREAM[2:8]
         mean = sum(window) / len(window)
         expected = math.sqrt(sum((x - mean) ** 2 for x in window) / (len(window) - 1))
         assert results[8].window_std == pytest.approx(expected, rel=1e-12)

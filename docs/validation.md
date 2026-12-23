@@ -78,8 +78,10 @@ it provides interpretable, auditable weights for token-pair interactions.
 The default collapse threshold of **-3.2 bits/token** was chosen based on:
 
 1. **Baseline English text entropy:** ~4-6 bits/token for natural language
-2. **A drop of 3.2 bits/token** over a window of 8 tokens indicates entropy
-   has nearly halved, strongly correlating with degenerate behavior
+2. **A drop of 3.2 bits/token** against the preceding window indicates entropy
+   has nearly halved, strongly correlating with degenerate behavior. The drop is
+   measured as `entropy - mean(preceding window)`, which excludes the token being
+   judged, so the figure means the same drop at every window size.
 3. **Empirical validation:** tested against known degenerate outputs
    (repetitive loops, strategic responses, evaluation-aware outputs)
 

@@ -33,11 +33,17 @@ TEST(DetectorUnify, SameEntropyStreamDisagreesOnVariance) {
         EXPECT_DOUBLE_EQ(r1.entropy, r2.entropy);
         EXPECT_DOUBLE_EQ(r1.token_index, r2.token_index);
     }
+    // v1 reports the window INCLUDING the current token: mean(4,4,4,5) = 4.25.
+    // v2 reports the baseline BEFORE it: mean(4,4,4) = 4.0, which is what its
+    // delta is measured against. The two now differ in which samples the window
+    // covers as well as in the variance denominator, and v1 is frozen legacy, so
+    // this records the widened divergence rather than narrowing it.
     EXPECT_NEAR(r1.window_mean, 4.25, 1e-10);
-    EXPECT_NEAR(r2.window_mean, 4.25, 1e-10);
+    EXPECT_NEAR(r2.window_mean, 4.0, 1e-10);
     EXPECT_NEAR(r1.window_std, std::sqrt(0.1875), 1e-10);
-    EXPECT_NEAR(r2.window_std, 0.5, 1e-10);
+    EXPECT_NEAR(r2.window_std, 0.0, 1e-10);
     EXPECT_GT(std::abs(r1.window_std - r2.window_std), 1e-6);
+    EXPECT_GT(std::abs(r1.window_mean - r2.window_mean), 1e-6);
 }
 
 TEST(DetectorUnify, BothDetectAbruptCollapse) {

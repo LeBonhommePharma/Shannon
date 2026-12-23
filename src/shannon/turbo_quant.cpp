@@ -98,6 +98,18 @@ QuantizedDistribution quantize(const double* values, std::size_t n, const Codebo
     qd.n = n;
     qd.indices.resize(n);
 
+    // Record the source's support before quantization erases it. Mirrors
+    // detail::scan_logit_support in entropy_algorithm.hpp.
+    qd.source_any_finite = false;
+    qd.source_any_pos_inf = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (std::isfinite(values[i])) {
+            qd.source_any_finite = true;
+        } else if (values[i] > 0.0) {   // +infinity; NaN compares false
+            qd.source_any_pos_inf = true;
+        }
+    }
+
     for (std::size_t i = 0; i < n; ++i) {
         int best = 0;
         double best_dist = std::abs(values[i] - cb.centroids[0]);
@@ -132,6 +144,11 @@ std::vector<double> dequantize(const QuantizedDistribution& qd) {
 
 double entropy_quantized(const QuantizedDistribution& qd) {
     if (qd.n <= 1) return 0.0;
+    // Same fail-closed contract as configurational_entropy: a positive infinity
+    // makes the normalisation meaningless, and no finite support means there is
+    // nothing to measure. Without this the recovered vector is n equal
+    // centroids and the result is log2(n), the maximum.
+    if (qd.source_any_pos_inf || !qd.source_any_finite) return 0.0;
     const std::vector<double> recovered = dequantize(qd);
     if (recovered.size() <= 1) return 0.0;
     return kernels::configurational_entropy_scalar(recovered.data(), recovered.size());

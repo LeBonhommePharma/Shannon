@@ -176,6 +176,18 @@ void HandrailEngine::send_signal(int sig, std::optional<pid_t> pid) {
 }
 
 void HandrailEngine::execute_action(HandrailAction action, const CollapseResult& result) {
+    // A CALLBACK with no handler registered does nothing, so it must not claim
+    // the window either -- otherwise a misconfigured engine silently rate-limits
+    // an action it never performs, and a handler installed a moment later waits
+    // out a cooldown it never earned. Resolved before claim_cooldown for that
+    // reason.
+    Callback callback;
+    if (action == HandrailAction::CALLBACK) {
+        std::lock_guard<std::mutex> lock(action_mutex_);
+        callback = callback_;
+        if (!callback) return;
+    }
+
     if (action != HandrailAction::LOG_ONLY && !claim_cooldown(action)) return;
 
     switch (action) {
@@ -212,20 +224,12 @@ void HandrailEngine::execute_action(HandrailAction action, const CollapseResult&
         escalated_.fetch_add(1, std::memory_order_relaxed);
         break;
 
-    case HandrailAction::CALLBACK: {
-        // Copy under the lock, invoke outside it, so a callback that calls back
-        // into the engine cannot deadlock.
-        Callback cb;
-        {
-            std::lock_guard<std::mutex> lock(action_mutex_);
-            cb = callback_;
-        }
-        if (cb) {
-            cb(result);
-            escalated_.fetch_add(1, std::memory_order_relaxed);
-        }
+    case HandrailAction::CALLBACK:
+        // Already copied under the lock above, and invoked outside it, so a
+        // handler that calls back into the engine cannot deadlock.
+        callback(result);
+        escalated_.fetch_add(1, std::memory_order_relaxed);
         break;
-    }
     default:
         // Corrupt HandrailAction: no-op. assume_unreachable() is UB if
         // storage is out of range, and a default: arm also kills -Wswitch.

@@ -1652,6 +1652,48 @@ TEST(Handrail, CallbackWithoutAHandlerDoesNotCountAsEscalation) {
     EXPECT_EQ(engine.escalated_actions(), 0);
 }
 
+// A CALLBACK with no handler does nothing, so it must not claim the cooldown
+// window either. On 3e16357 claim_cooldown ran before the handler was resolved,
+// so the first no-op burned the window and a handler installed a moment later
+// waited out a cooldown it never earned. Both arms here are CALLBACK, so they
+// share one window.
+TEST(Handrail, CallbackWithoutAHandlerDoesNotBurnTheCooldown) {
+    HandrailConfig cfg;
+    cfg.on_first_collapse = HandrailAction::CALLBACK;
+    cfg.on_expansion = HandrailAction::CALLBACK;
+    cfg.on_sustained_collapse = HandrailAction::LOG_ONLY;
+    cfg.sustained_threshold = 99;
+    cfg.log_path = "/dev/null";
+    cfg.cooldown_seconds = 60.0;
+
+    HandrailEngine engine(std::move(cfg));
+
+    CollapseResult collapsed{
+        .entropy = 1.0, .window_mean = 8.0, .window_std = 1.0,
+        .delta = -7.0, .z_score = -7.0, .collapsed = true,
+        .expanded = false, .oscillating = false,
+        .event = EntropyEvent::COLLAPSE,
+        .token_index = 0, .used_backend = Backend::SCALAR,
+    };
+    CollapseResult expanded{
+        .entropy = 15.0, .window_mean = 8.0, .window_std = 1.0,
+        .delta = 7.0, .z_score = 7.0, .collapsed = false,
+        .expanded = true, .oscillating = false,
+        .event = EntropyEvent::EXPANSION,
+        .token_index = 1, .used_backend = Backend::SCALAR,
+    };
+
+    engine.evaluate(collapsed);              // no handler: a no-op
+    EXPECT_EQ(engine.escalated_actions(), 0);
+
+    int calls = 0;
+    engine.set_callback([&](const CollapseResult&) { ++calls; });
+
+    engine.evaluate(expanded);               // the window was never claimed
+    EXPECT_EQ(calls, 1) << "the no-op burned the cooldown window";
+    EXPECT_EQ(engine.escalated_actions(), 1);
+}
+
 TEST(Handrail, SustainedThresholdTwo) {
     HandrailConfig cfg;
     cfg.on_first_collapse = HandrailAction::LOG_ONLY;
@@ -2266,6 +2308,50 @@ TEST(TurboQuant, DefaultCodebookAndEmptyInputAreSafe) {
     std::vector<double> all_nan(8, std::numeric_limits<double>::quiet_NaN());
     auto nan_cb = quant::build_codebook(all_nan.data(), all_nan.size(), 4);
     for (double c : nan_cb.centroids) EXPECT_FALSE(std::isnan(c));
+}
+
+// Malformed input must fail closed, exactly as the full-precision kernel does.
+// These four fail on 3e16357: quantization replaces every value with a finite
+// centroid, so with no finite support the recovered vector is n equal centroids
+// and the entropy of n equal values is log2(n) -- the maximum, where the
+// contract is 0.0. Measured there: 3.000000, 4.000000, 3.000000, 3.000000.
+TEST(TurboQuant, MalformedInputFailsClosedLikeTheFullPrecisionKernel) {
+    const double nan_v = std::numeric_limits<double>::quiet_NaN();
+    const double inf_v = std::numeric_limits<double>::infinity();
+
+    struct Case { const char* name; std::vector<double> values; };
+    const std::vector<Case> cases = {
+        {"all NaN, n=8",          std::vector<double>(8, nan_v)},
+        {"all NaN, n=16",         std::vector<double>(16, nan_v)},
+        {"all -inf, n=8",         std::vector<double>(8, -inf_v)},
+        {"one +inf among zeros",  {0.0, 0.0, 0.0, inf_v, 0.0, 0.0, 0.0, 0.0}},
+    };
+
+    for (const auto& c : cases) {
+        const double full = shannon::kernels::configurational_entropy_scalar(
+            c.values.data(), c.values.size());
+        const double quant = shannon::quant::quantized_entropy(
+            c.values.data(), c.values.size(), 4);
+        EXPECT_DOUBLE_EQ(full, 0.0) << c.name << ": the full-precision contract moved";
+        EXPECT_DOUBLE_EQ(quant, 0.0)
+            << c.name << ": quantized entropy must fail closed, not report log2(n)";
+    }
+}
+
+// The guard must not fire on well-formed input. A single NaN beside real values
+// is still well-formed for this purpose -- there is finite support and no
+// positive infinity -- so it is quantized over that support, not zeroed.
+TEST(TurboQuant, SupportGuardDoesNotFireOnWellFormedInput) {
+    const double nan_v = std::numeric_limits<double>::quiet_NaN();
+
+    const std::vector<double> uniform(8, 0.0);
+    EXPECT_NEAR(shannon::quant::quantized_entropy(uniform.data(), uniform.size(), 4),
+                3.0, 1e-9);   // log2(8), and the full-precision kernel agrees
+
+    const std::vector<double> mixed{nan_v, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0};
+    const double q = shannon::quant::quantized_entropy(mixed.data(), mixed.size(), 4);
+    EXPECT_GT(q, 1.0) << "a lone NaN must not zero the whole result";
+    EXPECT_LT(q, 3.0);
 }
 
 TEST(TurboQuant, EntropyBounded) {

@@ -26,25 +26,19 @@ QEMU=${QEMU:-qemu-aarch64-static}
 command -v "$CXX"  >/dev/null || { echo "missing $CXX (apt-get install g++-aarch64-linux-gnu)"; exit 2; }
 command -v "$QEMU" >/dev/null || { echo "missing $QEMU (apt-get install qemu-user-static)"; exit 2; }
 
-# The generated config header: prefer an existing build tree, else generate one.
-GEN_DIR=build/generated
-if [ ! -f "$GEN_DIR/shannon/config.hpp" ]; then
-    GEN_DIR=$(mktemp -d)/generated
-    mkdir -p "$GEN_DIR/shannon"
-    VER=$(cat VERSION)
-    MAJOR=${VER%%.*}; REST=${VER#*.}; MINOR=${REST%%.*}; PATCH=${VER##*.}
-    sed -e "s/@shannon_VERSION_MAJOR@/${MAJOR}/" \
-        -e "s/@shannon_VERSION_MINOR@/${MINOR}/" \
-        -e "s/@shannon_VERSION_PATCH@/${PATCH}/" \
-        src/shannon/config.hpp.in > "$GEN_DIR/shannon/config.hpp"
-fi
+# src/shannon/config.hpp is checked in and is the only config header, so -I src
+# below is all this needs. This block used to sed src/shannon/config.hpp.in into
+# a temporary directory; that template was deleted along with the configure_file()
+# that consumed it, and because the build/generated tree no longer exists either,
+# the branch was always taken and `set -euo pipefail` aborted the script on the
+# missing input. No workflow runs this script, so nothing caught it.
 
 OUT=$(mktemp -d)
 STD="${SHANNON_CXX_STANDARD:-23}"
 echo "cross-compiling NEON kernel tests ($CXX, -std=c++${STD})..."
 "$CXX" -std="c++${STD}" -O2 -static \
     -DSHANNON_USE_NEON \
-    -I src -I "$GEN_DIR" \
+    -I src \
     tests/cpp/test_neon_kernels.cpp \
     src/shannon/entropy_neon.cpp \
     src/shannon/entropy_scalar.cpp \

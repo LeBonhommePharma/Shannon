@@ -39,7 +39,20 @@ struct Codebook {
 struct QuantizedDistribution {
     std::vector<uint8_t> indices;   // Quantized indices (4-bit packed)
     Codebook codebook;
-    std::size_t n;                  // Original distribution size
+    std::size_t n{0};               // Original distribution size
+
+    // The source's non-finite support, recorded by quantize() so
+    // entropy_quantized can honour the same contract as the full-precision
+    // kernel. Quantization erases the evidence: every value becomes a finite
+    // centroid, so by the time entropy_quantized sees the indices it cannot
+    // tell a malformed input from a well-formed one. Without these the
+    // degenerate cases read as MAXIMUM entropy -- see the note on
+    // entropy_quantized.
+    //
+    // Defaulted to "well-formed" so a hand-built QuantizedDistribution behaves
+    // as it did rather than silently fail-closing.
+    bool source_any_finite{true};
+    bool source_any_pos_inf{false};
 };
 
 // ─── TurboQuant operations ───────────────────────────────────────────────────
@@ -68,6 +81,19 @@ std::vector<double> dequantize(const QuantizedDistribution& qd);
 // two cells occupied and scores above it. Measured at 4 bits, n = 128000:
 // uniform logits gave 0.000000 against a true 16.965784, and a one-hot gave
 // 0.000144 against a true 0.0.
+//
+// Fail-closed on malformed input, matching configurational_entropy's documented
+// contract: a positive infinity, or no finite support at all, gives 0.0. Making
+// this dequantize-and-evaluate introduced the opposite inversion at the
+// malformed end, because quantization replaces every value with a finite
+// centroid. With no finite support every element collapses to centroid 0, the
+// recovered vector is n equal values, and the entropy of n equal values is
+// log2(n) -- the maximum. Measured at 4 bits against the full-precision kernel,
+// which returns 0.0 for all four: all-NaN n=8 gave 3.000000, all-NaN n=16 gave
+// 4.000000, all -inf n=8 gave 3.000000, and one +inf among zeros gave 3.000000.
+// In a collapse detector that is the worse direction: the malformed token reads
+// as maximum entropy, raises no alarm, and inflates the window mean so the next
+// well-formed token looks like a collapse.
 double entropy_quantized(const QuantizedDistribution& qd);
 
 // Entropy of the codebook's cell-occupancy histogram, in bits.

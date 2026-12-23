@@ -22,6 +22,9 @@
 #include "fast_optics.h"
 
 // v2 engine — collapse detector + unified hardware dispatch
+#include <string>
+
+#include "shannon/config.hpp"
 #include "shannon/types.hpp"
 #include "shannon/collapse_detector.hpp"
 #include "shannon/unified_dispatch.hpp"
@@ -506,5 +509,9 @@ PYBIND11_MODULE(_core, m) {
         "Backend the v2 dispatcher selects for configurational entropy at size n");
 
     // ── Module-level constants ─────────────────────────────────────────────
-    m.attr("__version__") = "0.2.0";
+    // Derived, not literal: this read "0.2.0" while every packaging source
+    // said 2.1.0 and config.hpp said 2.0.0, and nothing checked it.
+    m.attr("__version__") = std::to_string(shannon::kVersionMajor) + "." +
+                            std::to_string(shannon::kVersionMinor) + "." +
+                            std::to_string(shannon::kVersionPatch);
 }

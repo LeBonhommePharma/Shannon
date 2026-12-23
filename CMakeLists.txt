@@ -68,11 +68,12 @@ option(SHANNON_USE_STD_SIMD   "Build experimental/std simd entropy kernel" ON)
 # See the commit message for the full removal rationale.
 
 # ── Version from CMake ──────────────────────────────────────────────────────────
-configure_file(
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/shannon/config.hpp.in
-    ${CMAKE_CURRENT_BINARY_DIR}/generated/shannon/config.hpp
-    @ONLY
-)
+# src/shannon/config.hpp is checked in and is the single source of truth for
+# the C++ version constants. A configure_file() used to expand config.hpp.in
+# into a build-local copy here, but src/ came first on the include path so the
+# build-local copy was never reachable, and setup.py never added that
+# directory at all. scripts/check_version_align.py reads the header directly
+# instead; see the note in src/shannon/config.hpp.
 
 # ── v2 Core library (shannon::dispatch + kernels + detector + handrail) ───────
 
@@ -165,7 +166,6 @@ add_library(shannon_v2 STATIC
 )
 target_include_directories(shannon_v2 PUBLIC
     src/
-    ${CMAKE_CURRENT_BINARY_DIR}/generated/
 )
 target_compile_definitions(shannon_v2 PUBLIC ${SHANNON_DEFS})
 
@@ -248,7 +248,6 @@ if(SHANNON_BUILD_AGENT)
     add_executable(shannon-agent apps/shannon-agent/main.cpp)
     target_link_libraries(shannon-agent PRIVATE shannon_v2)
     target_compile_definitions(shannon-agent PRIVATE ${SHANNON_DEFS})
-    target_include_directories(shannon-agent PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/)
     install(TARGETS shannon-agent DESTINATION bin)
 endif()
 
@@ -278,7 +277,6 @@ if(SHANNON_BUILD_TESTS)
     )
     target_link_libraries(shannon_v2_tests PRIVATE shannon_v2 shannon_core GTest::gtest_main)
     target_compile_definitions(shannon_v2_tests PRIVATE ${SHANNON_DEFS})
-    target_include_directories(shannon_v2_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/)
 
     # NEON kernel tests — standalone (no gtest) so the same file cross-compiles
     # for qemu-aarch64 via scripts/test_neon_qemu.sh on x86 CI hosts. On a
@@ -287,7 +285,6 @@ if(SHANNON_BUILD_TESTS)
         add_executable(shannon_neon_kernel_tests tests/cpp/test_neon_kernels.cpp)
         target_link_libraries(shannon_neon_kernel_tests PRIVATE shannon_v2)
         target_compile_definitions(shannon_neon_kernel_tests PRIVATE ${SHANNON_DEFS})
-        target_include_directories(shannon_neon_kernel_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/)
         add_test(NAME NeonKernels COMMAND shannon_neon_kernel_tests)
     endif()
 
@@ -296,7 +293,6 @@ if(SHANNON_BUILD_TESTS)
     add_executable(shannon_simd_exp_tests tests/cpp/test_simd_exp.cpp)
     target_link_libraries(shannon_simd_exp_tests PRIVATE shannon_v2 GTest::gtest_main)
     target_compile_definitions(shannon_simd_exp_tests PRIVATE ${SHANNON_DEFS})
-    target_include_directories(shannon_simd_exp_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         set(SHANNON_SIMD_EXP_FLAGS "")
         if(SHANNON_COMPILER_AVX2)

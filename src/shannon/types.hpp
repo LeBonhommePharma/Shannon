@@ -186,8 +186,10 @@ enum class EntropyEvent : uint8_t {
 
 struct CollapseResult {
     double      entropy     = 0.0;     // current token entropy (bits)
-    double      window_mean = 0.0;     // mean entropy over window
-    double      window_std  = 0.0;     // std-dev of entropy over window
+    double      window_mean = 0.0;     // mean entropy over the window BEFORE this
+                                       // token; excludes `entropy` itself, so
+                                       // `delta` is a true drop against history
+    double      window_std  = 0.0;     // std-dev over that same baseline
     double      delta       = 0.0;     // entropy - window_mean (negative = collapse)
     double      z_score     = 0.0;     // standardised score (delta / std)
     bool        collapsed   = false;   // true if delta < collapse_threshold

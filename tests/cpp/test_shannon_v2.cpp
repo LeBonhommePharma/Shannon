@@ -1161,6 +1161,52 @@ TEST(HardwareDetect, SummaryNotEmpty) {
 
 // ─── Collapse detector tests ────────────────────────────────────────────────
 
+// The configured threshold is a drop in bits, and docs/validation.md specifies it
+// that way. It must therefore mean that drop, and the same drop, at every window
+// size. It did not: h was folded into the mean it was compared against, diluting
+// delta by (W-1)/W, so -3.2 bits fired only on a raw drop of 3.2*W/(W-1) -- 4.267
+// at W=4, 3.657 at W=8, 3.413 at W=16, 3.303 at W=32. Nothing pinned that, in
+// either tier. This test fails on the diluted kernel at every window above.
+TEST(CollapseDetector, ThresholdMeansItsOwnDropAtEveryWindowSize) {
+    constexpr double kBaseline  = 6.0;
+    constexpr double kThreshold = -3.2;
+    constexpr double kMargin    = 1e-6;  // clear of 3.2's binary representation
+
+    for (const std::size_t window : {std::size_t{4}, std::size_t{8},
+                                     std::size_t{16}, std::size_t{32}}) {
+        CollapseDetector firing(window, kThreshold);
+        for (std::size_t i = 0; i < window; ++i) {
+            const auto flat = firing.push_entropy(kBaseline);
+            EXPECT_FALSE(flat.collapsed) << "flat baseline fired at window " << window;
+        }
+        const auto tripped = firing.push_entropy(kBaseline + kThreshold - kMargin);
+        EXPECT_TRUE(tripped.collapsed)
+            << "a drop past the threshold did not fire at window " << window;
+        EXPECT_NEAR(tripped.delta, kThreshold - kMargin, 1e-12)
+            << "delta was diluted at window " << window;
+
+        CollapseDetector quiet(window, kThreshold);
+        for (std::size_t i = 0; i < window; ++i) quiet.push_entropy(kBaseline);
+        const auto held = quiet.push_entropy(kBaseline + kThreshold + kMargin);
+        EXPECT_FALSE(held.collapsed)
+            << "a drop short of the threshold fired at window " << window;
+    }
+}
+
+// window_mean is documented as the baseline BEFORE this token. Pin that reading,
+// since delta is defined as entropy - window_mean and consumers rely on the two
+// agreeing.
+TEST(CollapseDetector, WindowMeanIsTheBaselineExcludingTheCurrentToken) {
+    CollapseDetector det(4, -3.2);
+    det.push_entropy(2.0);
+    det.push_entropy(4.0);
+    det.push_entropy(6.0);
+    const auto r = det.push_entropy(100.0);
+    EXPECT_NEAR(r.window_mean, 4.0, 1e-12);   // mean(2, 4, 6), not mean(2, 4, 6, 100)
+    EXPECT_NEAR(r.delta, 96.0, 1e-12);
+    EXPECT_NEAR(r.entropy - r.window_mean, r.delta, 1e-12);
+}
+
 TEST(CollapseDetector, NoCollapseOnStableEntropy) {
     CollapseDetector det(8, -3.2);
 
@@ -1279,15 +1325,21 @@ TEST(CollapseDetector, VarianceZeroOnConstantInput) {
 TEST(CollapseDetector, VarianceMatchesReference) {
     CollapseDetector det(4, -100.0);
 
+    // window_mean and window_std cover the baseline BEFORE the token being
+    // judged, so these three are the reference and 5.0 is excluded from its own.
+    // Values chosen so the sample (n-1) denominator this test exists to pin is
+    // plainly visible: over {2, 4, 6} the sum of squared deviations is 8, so the
+    // sample variance is 8/2 = 4 and the std 2.0, where the population form would
+    // give 8/3 and 1.633. The previous stream put the variance at 0.25 against
+    // 0.1875, a far narrower gap, and pinned the inclusive mean besides.
     det.push_entropy(2.0);
     det.push_entropy(4.0);
-    det.push_entropy(4.0);
-    det.push_entropy(4.0);
+    det.push_entropy(6.0);
 
     auto r = det.push_entropy(5.0);
-    EXPECT_NEAR(r.window_mean, 4.25, 1e-10);
-    // Welford sample variance (n-1): sum_sq_dev=0.75, var=0.75/3=0.25, stddev=0.5
-    EXPECT_NEAR(r.window_std, 0.5, 1e-10);
+    EXPECT_NEAR(r.window_mean, 4.0, 1e-10);
+    EXPECT_NEAR(r.window_std, 2.0, 1e-10);
+    EXPECT_NEAR(r.delta, 1.0, 1e-10);
 }
 
 TEST(CollapseDetector, NoFalsePositiveOnGradualDrift) {
@@ -1310,6 +1362,35 @@ TEST(CollapseDetector, CollapseOnAbruptDrop) {
     auto r = det.push_entropy(2.0);
     EXPECT_TRUE(r.collapsed);
     EXPECT_LT(r.delta, -2.0);
+
+    // z_score reads 0.0 here, and this test asserted < -1.0 before the baseline
+    // stopped including the token being judged. On a PERFECTLY FLAT baseline the
+    // prior variance is zero, so how unusual h is has no finite answer; the
+    // guard at `stddev > 1e-12` returns 0.0. The old reading was not a z-score
+    // either -- the variance was non-zero only because the collapsing sample had
+    // been folded into the distribution it was being measured against.
+    //
+    // 0.0 is an honest "undefined" but reads as "perfectly ordinary" for an
+    // 8-bit collapse. Whether a zero-variance baseline should report 0.0, an
+    // infinity, or a sentinel is a contract decision and is not settled here.
+    // `.collapsed` and `.delta` are unaffected; they are what fires the handrail.
+    EXPECT_DOUBLE_EQ(r.z_score, 0.0);
+}
+
+// The z-score path on a baseline that actually has variance, which is every real
+// entropy stream. Kept separate so the flat-baseline case above cannot quietly
+// become the only coverage z_score has.
+TEST(CollapseDetector, ZScoreMeasuresTheDropAgainstAVaryingBaseline) {
+    CollapseDetector det(4, -2.0);
+
+    for (const double h : {10.0, 9.0, 11.0, 10.0}) det.push_entropy(h);
+
+    const auto r = det.push_entropy(2.0);
+    EXPECT_TRUE(r.collapsed);
+    EXPECT_NEAR(r.window_mean, 10.0, 1e-12);  // mean(9, 11, 10)
+    EXPECT_NEAR(r.window_std, 1.0, 1e-12);    // sample std of the same three
+    EXPECT_NEAR(r.delta, -8.0, 1e-12);
+    EXPECT_NEAR(r.z_score, -8.0, 1e-12);
     EXPECT_LT(r.z_score, -1.0);
 }
 

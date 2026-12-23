@@ -254,8 +254,25 @@ CollapseResult CollapseDetector::push_entropy(double h) {
     // sample once the ring has wrapped. Before it wraps the samples sit at
     // 0..count-1 in order.
     const std::size_t oldest = window_full_ ? window_pos_ : 0;
-    const WindowStats stats = welford_window_stats(window_, oldest, count);
-    const double mean   = stats.mean;
+    // The baseline EXCLUDES the sample being judged. h has already been written
+    // into the ring, where it is chronologically last, so the preceding samples
+    // are the first count-1 walking forward from `oldest`.
+    //
+    // Folding h into its own reference mean diluted every delta by (count-1)/count:
+    // against a flat baseline b, delta came out as (h-b)*(W-1)/W, so a threshold
+    // configured at -3.2 bits only fired on a raw drop of 3.2*W/(W-1) -- 4.267 bits
+    // at W=4, 3.657 at W=8, 3.413 at W=16, 3.303 at W=32, all measured on this
+    // detector. docs/validation.md specifies the threshold as a drop in bits, so
+    // the kernel moves to meet the specification: it now means that drop, and the
+    // same drop, at every window size.
+    const std::size_t baseline_count = (count > 0) ? count - 1 : 0;
+    const WindowStats stats = welford_window_stats(window_, oldest, baseline_count);
+
+    // With no preceding sample there is no baseline to judge h against. Reporting
+    // h as its own mean makes delta 0 rather than h, which would otherwise read as
+    // a collapse of the entire entropy. window_ready is false here either way, so
+    // this fires nothing; it only keeps the reported fields honest.
+    const double mean   = (baseline_count > 0) ? stats.mean : h;
     const double stddev = stats.stddev;
 
     const double delta = h - mean;

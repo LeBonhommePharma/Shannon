@@ -735,7 +735,17 @@ class ShannonCollapseDetector:
         # used a different variance denominator). window_size is 8 by default;
         # this is nanoseconds next to computing the entropy itself.
         count = len(self._window)
-        mean, std = _welford_window_stats(self._window)
+        # The baseline EXCLUDES the sample being judged -- the C++ twin in
+        # collapse_detector.cpp does the same, and the two tiers must agree on
+        # which samples the mean is taken over, not merely on how it is summed.
+        # h is this deque's last element, so the baseline is everything before
+        # it. With no preceding sample, h is its own mean so delta reads 0
+        # rather than h.
+        baseline = list(self._window)[:-1]
+        if baseline:
+            mean, std = _welford_window_stats(baseline)
+        else:
+            mean, std = h, 0.0
 
         delta = h - mean
         z = delta / std if std > 1e-12 else 0.0

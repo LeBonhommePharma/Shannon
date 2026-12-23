@@ -26,32 +26,38 @@
 namespace shannon {
 
 HandrailEngine::HandrailEngine(HandrailConfig cfg)
-    : cfg_(std::move(cfg))
-    , last_action_time_(std::chrono::steady_clock::now() -
-                        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                            std::chrono::duration<double>(cfg_.cooldown_seconds + 1.0))) {}
+    : cfg_(std::move(cfg)) {
+    // Every kind starts one cooldown period in the past, so the first action of
+    // each kind is never suppressed.
+    const auto ready = std::chrono::steady_clock::now() -
+                       std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                           std::chrono::duration<double>(cfg_.cooldown_seconds + 1.0));
+    last_action_time_by_kind_.fill(ready);
+}
+
+void HandrailEngine::set_callback(Callback cb) {
+    std::lock_guard<std::mutex> lock(action_mutex_);
+    callback_ = std::move(cb);
+}
 
 void HandrailEngine::evaluate(const CollapseResult& result) {
-    // if/else if: states are mutually exclusive; independent ifs risk double-evaluation
-    if (result.oscillating) {
-        total_oscillations_.fetch_add(1, std::memory_order_relaxed);
-        log_event("OSCILLATION", result);
-        execute_action(cfg_.on_oscillation, result);
-        consecutive_collapses_.store(0, std::memory_order_relaxed);
-    } else if (result.expanded) {
-        total_expansions_.fetch_add(1, std::memory_order_relaxed);
-        consecutive_collapses_.store(0, std::memory_order_relaxed);
-        log_event("EXPANSION", result);
-        execute_action(cfg_.on_expansion, result);
-    } else if (!result.collapsed) {
-        consecutive_collapses_.store(0, std::memory_order_relaxed);
-    } else {
+    // The flags are NOT mutually exclusive. collapse_detector.cpp:265-277
+    // deliberately latches `.collapsed` from the threshold verdict *before*
+    // `.event` is relabelled to OSCILLATION, and documents `.collapsed` as the
+    // verdict consumers should read. Testing `oscillating` first in an
+    // if/else-if chain therefore dropped every collapse inside an alternating
+    // stretch from total_collapses_ and reset the run length to 0 — exactly the
+    // pattern the sustained ladder exists to catch. Measured on 9440eb8: four
+    // results with both flags set gave total_collapses=0, escalated=1.
+    //
+    // So the collapse arm runs first and on its own flag, and the oscillation
+    // label is additive rather than exclusive.
+    if (result.collapsed) {
         total_collapses_.fetch_add(1, std::memory_order_relaxed);
-        consecutive_collapses_.fetch_add(1, std::memory_order_relaxed);
+        const int cc =
+            consecutive_collapses_.fetch_add(1, std::memory_order_relaxed) + 1;
 
         log_event("COLLAPSE", result);
-
-        int cc = consecutive_collapses_.load(std::memory_order_relaxed);
 
         if (cc == 1) {
             execute_action(cfg_.on_first_collapse, result);
@@ -59,6 +65,33 @@ void HandrailEngine::evaluate(const CollapseResult& result) {
             execute_action(cfg_.on_sustained_collapse, result);
         }
     }
+
+    if (result.oscillating) {
+        total_oscillations_.fetch_add(1, std::memory_order_relaxed);
+        log_event("OSCILLATION", result);
+        execute_action(cfg_.on_oscillation, result);
+        // No reset here: an oscillating stretch is made of real collapses, and
+        // zeroing the run length on each one is what made the sustained rung
+        // unreachable for the alternating pattern.
+    }
+
+    if (result.expanded) {
+        total_expansions_.fetch_add(1, std::memory_order_relaxed);
+        consecutive_collapses_.store(0, std::memory_order_relaxed);
+        log_event("EXPANSION", result);
+        execute_action(cfg_.on_expansion, result);
+    }
+
+    if (!result.collapsed && !result.oscillating && !result.expanded) {
+        consecutive_collapses_.store(0, std::memory_order_relaxed);
+    }
+    // Documented, not changed: the only production caller is
+    // TerminalAgent::on_collapse (src/shannon/terminal_agent.cpp:232), wired to
+    // the detector's event callback, which fires only on an event. So no
+    // event-free token reaches the reset above in the shipped agent, and
+    // "consecutive" there means "every collapse since the last expansion", not
+    // "in an unbroken run of tokens". A host that wants the stricter reading
+    // calls evaluate() on every token, including the quiet ones.
 }
 
 void HandrailEngine::reset() {
@@ -85,11 +118,19 @@ int HandrailEngine::escalated_actions() const {
     return escalated_.load(std::memory_order_relaxed);
 }
 
-bool HandrailEngine::cooldown_ok() const {
+bool HandrailEngine::claim_cooldown(HandrailAction action) {
+    const auto kind = static_cast<std::size_t>(enum_code(action));
+    if (kind >= kActionKinds) return false;
+
     std::lock_guard<std::mutex> lock(action_mutex_);
-    auto now = std::chrono::steady_clock::now();
-    auto elapsed = std::chrono::duration<double>(now - last_action_time_).count();
-    return elapsed >= cfg_.cooldown_seconds;
+    const auto now = std::chrono::steady_clock::now();
+    const double elapsed =
+        std::chrono::duration<double>(now - last_action_time_by_kind_[kind]).count();
+    if (elapsed < cfg_.cooldown_seconds) return false;
+    // Stamp inside the same lock hold: test-then-stamp let two threads both
+    // pass the check and both fire the action.
+    last_action_time_by_kind_[kind] = now;
+    return true;
 }
 
 void HandrailEngine::log_event(const char* event_type, const CollapseResult& result) {
@@ -135,7 +176,7 @@ void HandrailEngine::send_signal(int sig, std::optional<pid_t> pid) {
 }
 
 void HandrailEngine::execute_action(HandrailAction action, const CollapseResult& result) {
-    if (action != HandrailAction::LOG_ONLY && !cooldown_ok()) return;
+    if (action != HandrailAction::LOG_ONLY && !claim_cooldown(action)) return;
 
     switch (action) {
     case HandrailAction::LOG_ONLY:
@@ -171,18 +212,26 @@ void HandrailEngine::execute_action(HandrailAction action, const CollapseResult&
         escalated_.fetch_add(1, std::memory_order_relaxed);
         break;
 
-    case HandrailAction::CALLBACK:
+    case HandrailAction::CALLBACK: {
+        // Copy under the lock, invoke outside it, so a callback that calls back
+        // into the engine cannot deadlock.
+        Callback cb;
+        {
+            std::lock_guard<std::mutex> lock(action_mutex_);
+            cb = callback_;
+        }
+        if (cb) {
+            cb(result);
+            escalated_.fetch_add(1, std::memory_order_relaxed);
+        }
         break;
+    }
     default:
         // Corrupt HandrailAction: no-op. assume_unreachable() is UB if
         // storage is out of range, and a default: arm also kills -Wswitch.
         return;
     }
 
-    if (action != HandrailAction::LOG_ONLY) {
-        std::lock_guard<std::mutex> lock(action_mutex_);
-        last_action_time_ = std::chrono::steady_clock::now();
-    }
 }
 
 [[nodiscard]] static bool webhook_url_is_http(std::string_view url) noexcept {
@@ -210,6 +259,12 @@ void HandrailEngine::fire_webhook(const std::string& url, const CollapseResult& 
     json += std::to_string(result.z_score);
     json += "}";
 
+    // Documented, not changed: this installs a process-wide SIGCHLD disposition
+    // (SIG_IGN | SA_NOCLDWAIT) and never restores it, so after the first webhook
+    // the host process can no longer reap any child with wait()/waitpid() --
+    // those return ECHILD. It is what keeps the forked curl from becoming a
+    // zombie, and changing it would need the engine to reap its own children
+    // instead. A host that waits on its own subprocesses should know.
     static std::atomic<bool> sigchld_installed{false};
     if (!sigchld_installed.exchange(true)) {
         struct ::sigaction sa{};

@@ -60,6 +60,29 @@ def test_requirement_naming_this_distribution_is_refused(inst):
             inst.resolve_source(token)
 
 
+def test_direct_reference_to_this_distribution_passes_through(inst):
+    """`name[extra] @ URL` names the URL, so no index is consulted.
+
+    It is also the form the CLI recommends for extras, since pip rejects
+    `git+URL#egg=name[extra]`: refusing it would contradict our own hint.
+    """
+    req = (
+        "shannon-entropy[openai] @ "
+        "git+https://github.com/LeBonhommePharma/Shannon.git"
+    )
+    assert inst.resolve_source(req) == [req]
+    assert inst.source_kind(req) == "git"
+    for scheme in ("https://example.invalid/shannon.whl", "file:///tmp/shannon.whl"):
+        other = f"shannon-entropy @ {scheme}"
+        assert inst.resolve_source(other) == [other]
+
+
+def test_a_marker_is_not_a_url(inst):
+    """An environment marker may carry an @; it still resolves off the index."""
+    with pytest.raises(inst.UnpublishedOnPyPI):
+        inst.resolve_source('shannon-entropy; python_version>"3.10"')
+
+
 def test_unrelated_requirement_still_passes_through(inst):
     assert inst.resolve_source("numpy>=1.24") == ["numpy>=1.24"]
     assert inst.source_kind("numpy>=1.24") == "requirement"

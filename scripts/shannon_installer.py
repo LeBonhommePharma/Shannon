@@ -65,6 +65,18 @@ def _normalized(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+# `name[extra] @ scheme://…` (PEP 508). The marker part after `;` is cut first,
+# since an environment marker may contain its own `@`.
+_DIRECT_REFERENCE = re.compile(
+    r"^[^;]*?@\s*(?:git\+|hg\+|svn\+|bzr\+|https?://|file://)", re.IGNORECASE
+)
+
+
+def _is_direct_reference(requirement: str) -> bool:
+    """True when the requirement names the URL to install from."""
+    return bool(_DIRECT_REFERENCE.match(requirement.strip()))
+
+
 class UnpublishedOnPyPI(ValueError):
     """Raised for a source that would install a different project."""
 
@@ -109,13 +121,16 @@ def resolve_source(
     * ``git`` / ``github`` / ``head`` → default GitHub ``git+https://…``
     * ``git+…`` / ``https://…`` / ``http://…`` → passed through to pip
     * existing directory with ``pyproject.toml`` → editable install of that path
+    * ``name[extra] @ git+https://…`` (PEP 508 direct reference) → passed
+      through to pip, this distribution's own name included: it names the URL
     * anything else → single pip requirement token (e.g. ``numpy>=1.24``)
 
     Raises
     ------
     UnpublishedOnPyPI
-        For ``pypi`` / ``release``, or for a requirement naming this
-        distribution, since that name on PyPI resolves to another project.
+        For ``pypi`` / ``release``, or for an INDEX requirement naming this
+        distribution, since that name on PyPI resolves to another project. A
+        direct reference carries its own URL and is allowed.
     """
     root = (repo_root or REPO_ROOT).resolve()
     raw = (source or "").strip()
@@ -140,9 +155,16 @@ def resolve_source(
     if candidate.is_dir() and (candidate / "pyproject.toml").is_file():
         return ["-e", str(candidate.resolve())]
 
-    # `shannon-entropy`, `shannon_entropy==2.1.0` and friends all resolve to
-    # the other project on PyPI, so refuse the requirement rather than hand it
-    # to pip.
+    # A PEP 508 direct reference names the distribution AND the URL to get it
+    # from -- `shannon-entropy[openai] @ git+https://.../Shannon.git` -- so no
+    # index is consulted and the taken name on PyPI is irrelevant. It is also
+    # the form the CLI recommends for extras, since pip rejects
+    # `git+URL#egg=name[extra]`, so refusing it would contradict our own hint.
+    if _is_direct_reference(raw):
+        return [raw]
+
+    # `shannon-entropy`, `shannon_entropy==2.1.0` and friends carry no URL, so
+    # pip resolves them against the index and lands on the other project.
     requirement_name = re.split(r"[<>=!~\[; ]", raw, maxsplit=1)[0]
     if _normalized(requirement_name) == _normalized(PYPI_DIST_NAME):
         raise UnpublishedOnPyPI(raw)

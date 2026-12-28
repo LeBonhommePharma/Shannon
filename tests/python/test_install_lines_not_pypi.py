@@ -99,3 +99,28 @@ def test_the_extras_install_line_uses_the_syntax_pip_accepts():
     text = (ROOT / "python/shannon/cli.py").read_text(encoding="utf-8")
     assert "#egg=" not in text
     assert "[openai] @ " in text
+
+
+def test_release_flags_are_not_aliases_for_the_local_checkout():
+    """`--pypi` must reach the refusal, not install this working tree.
+
+    The wrapper's own `--pypi` case once read `SOURCE="path"`, so the flag
+    silently installed the checkout -- uncommitted changes and all -- in place
+    of the release the caller asked for.
+    """
+    sh = (ROOT / "scripts/install_shannon.sh").read_text(encoding="utf-8")
+    case = re.search(r"--pypi\|--release\)(.*?);;", sh, re.S)
+    assert case, "the --pypi case is gone from install_shannon.sh"
+    assert 'SOURCE="pypi"' in case.group(1), (
+        "--pypi must keep its own source so the installer can refuse it"
+    )
+    assert 'SOURCE="path"' not in case.group(1)
+
+
+def test_neither_wrapper_quietly_swaps_an_explicit_release_for_the_checkout():
+    """Both wrappers once re-pointed an explicit pypi source at --path on
+    --update, which is the same silent substitution by another route."""
+    sh = (ROOT / "scripts/install_shannon.sh").read_text(encoding="utf-8")
+    ps1 = (ROOT / "scripts/Install-Shannon.ps1").read_text(encoding="utf-8")
+    assert '"${SOURCE}" == "pypi"' not in sh
+    assert '$Source -eq "pypi"' not in ps1

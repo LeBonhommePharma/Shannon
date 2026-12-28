@@ -35,7 +35,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --pypi|--release)
-      SOURCE="path"
+      # Kept so the flag still answers, through shannon_installer.py, with why
+      # the release is unavailable. Never silently swapped for --path: that
+      # would install this checkout, uncommitted changes and all, in place of
+      # the release the caller asked for.
+      SOURCE="pypi"
       shift
       ;;
     --git|--github|--head)
@@ -51,10 +55,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --update|--upgrade)
       UPDATE=1
-      # Default source for update when still on pypi and we have a clone: path.
-      if [[ "${SOURCE}" == "pypi" && -f "${REPO}/pyproject.toml" ]]; then
-        SOURCE="path"
-      fi
       shift
       ;;
     --venv)

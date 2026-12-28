@@ -74,11 +74,6 @@ if (-not (Test-Path $Installer)) {
     throw "Missing installer: $Installer"
 }
 
-# Update default: prefer local clone when Source still pypi.
-if ($Update -and ($Source -eq "pypi") -and (Test-Path (Join-Path $RepoRoot "pyproject.toml"))) {
-    $Source = "path"
-}
-
 $py = Get-PythonExe -Preferred $PythonExe
 Write-Host "==> Shannon Windows install via shannon_installer.py" -ForegroundColor Cyan
 Write-Host "    Python: $py"

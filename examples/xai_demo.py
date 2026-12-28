@@ -9,7 +9,7 @@ xAI's Chat Completions API is OpenAI-compatible. Auth and client setup:
 
     python examples/xai_demo.py "Explain quantum entanglement"
 
-Requires: pip install openai shannon-entropy
+Requires: pip install openai "git+https://github.com/LeBonhommePharma/Shannon.git"
 
 Note: logprobs / top_logprobs are required for true entropy monitoring.
 xAI silently ignores those fields on models grok-4.20 and newer; use a

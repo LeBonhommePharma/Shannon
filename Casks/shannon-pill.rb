@@ -39,7 +39,7 @@ cask "shannon-pill" do
   caveats <<~EOS
     Shannon UI (this cask) is the sole shipped macOS operator HUD (LSUIElement):
     it does not show a Dock icon. Headless entropy/gate/agent tools are Shannon CLI
-    (Homebrew formula `shannon`, pip `shannon-entropy`, hub/).
+    (Homebrew formula `shannon`, pip from git+https, hub/).
 
     First launch after brew install may be blocked by Gatekeeper for unsigned /
     ad-hoc-signed builds. If macOS says the app is damaged or cannot be opened:

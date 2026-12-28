@@ -40,10 +40,29 @@ def inst():
 # ── resolve_source / source_kind (shipped functions) ─────────────────────────
 
 
-def test_resolve_pypi(inst):
-    assert inst.resolve_source("pypi") == ["shannon-entropy"]
-    assert inst.resolve_source("release") == ["shannon-entropy"]
-    assert inst.source_kind("pypi") == "pypi"
+def test_resolve_pypi_is_refused(inst):
+    """`shannon-entropy` on PyPI is a different project, so installing it is
+    not a fallback: it succeeds and leaves `import shannon` broken."""
+    for token in ("pypi", "release", "py"):
+        with pytest.raises(inst.UnpublishedOnPyPI) as exc:
+            inst.resolve_source(token)
+        message = str(exc.value)
+        assert "github.com/micahwalter/shannon_entropy" in message
+        assert inst.DEFAULT_GIT_URL in message
+    assert inst.source_kind("pypi") == "unpublished"
+
+
+def test_requirement_naming_this_distribution_is_refused(inst):
+    """Any spelling pip would normalize to the taken name is refused too."""
+    for token in ("shannon-entropy", "shannon_entropy==2.1.0",
+                  "Shannon.Entropy", "shannon-entropy[openai]"):
+        with pytest.raises(inst.UnpublishedOnPyPI):
+            inst.resolve_source(token)
+
+
+def test_unrelated_requirement_still_passes_through(inst):
+    assert inst.resolve_source("numpy>=1.24") == ["numpy>=1.24"]
+    assert inst.source_kind("numpy>=1.24") == "requirement"
 
 
 def test_resolve_path_editable(inst):

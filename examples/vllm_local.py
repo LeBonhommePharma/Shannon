@@ -4,8 +4,8 @@
 """
 Example: Entropy collapse detection with vLLM / Hugging Face local models.
 
-Requires: pip install vllm shannon-entropy
-         (or: pip install transformers torch shannon-entropy)
+Requires: pip install vllm "git+https://github.com/LeBonhommePharma/Shannon.git"
+         (or: pip install transformers torch "git+https://github.com/LeBonhommePharma/Shannon.git")
 """
 
 from __future__ import annotations

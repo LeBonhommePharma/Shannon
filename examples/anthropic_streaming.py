@@ -4,7 +4,7 @@
 """
 Example: Entropy collapse detection with Anthropic Claude streaming API.
 
-Requires: pip install anthropic shannon-entropy
+Requires: pip install anthropic "git+https://github.com/LeBonhommePharma/Shannon.git"
 Set ANTHROPIC_API_KEY in your environment.
 
 Note: As of 2026, Anthropic's API does not expose per-token logprobs.

@@ -187,7 +187,9 @@ def cmd_openai(args: argparse.Namespace) -> None:
     try:
         from openai import OpenAI
     except ImportError:
-        print("Error: openai package not installed. Run: pip install shannon-entropy[openai]",
+        print('Error: openai package not installed. Run: pip install '
+              '"shannon-entropy[openai] @ '
+              'git+https://github.com/LeBonhommePharma/Shannon.git"',
               file=sys.stderr)
         sys.exit(1)
 

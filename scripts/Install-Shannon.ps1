@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Install / update shannon-entropy on Windows (PowerShell + Python).
+# Install / update Shannon on Windows (PowerShell + Python).
 # Pure-Python path: sets SHANNON_SKIP_CORE=1 so pip never needs MSVC.
 #
 # PRIMARY (from a local GitHub clone — update = git pull + re-run):
@@ -7,7 +7,7 @@
 #   powershell -ExecutionPolicy Bypass -File .\scripts\Install-Shannon.ps1 -Source path -Update
 #
 # Other modes:
-#   powershell -File .\scripts\Install-Shannon.ps1                         # PyPI
+#   powershell -File .\scripts\Install-Shannon.ps1                         # same as -Source path
 #   powershell -File .\scripts\Install-Shannon.ps1 -Source git             # GitHub HEAD
 #   powershell -File .\scripts\Install-Shannon.ps1 -Source 'git+https://github.com/LeBonhommePharma/Shannon.git'
 #   powershell -File .\scripts\Install-Shannon.ps1 -Source path -SkipTests
@@ -16,7 +16,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Source = "pypi",
+    [string]$Source = "path",
     [string]$PythonExe = "",
     [switch]$SkipTests,
     [switch]$Update,

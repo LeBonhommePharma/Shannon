@@ -63,7 +63,8 @@ class Shannon < Formula
       C++ entropy referee). It does not install Shannon UI (the macOS HUD).
 
       Python Shannon CLI (pure-Python works on Windows/Linux/macOS — no compiler):
-        pip install shannon-entropy
+        pip install "git+https://github.com/LeBonhommePharma/Shannon.git"
+        # (the PyPI project of that name is someone else's: image entropy, 2015)
         # or from a clone:
         #   SHANNON_SKIP_CORE=1 pip install -e .
         #   Windows:  powershell -File scripts\\Install-Shannon.ps1 -Source path

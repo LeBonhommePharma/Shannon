@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shannon pure-Python package installer / updater (cross-platform).
 
-Install or update ``shannon-entropy`` from PyPI, a local monorepo clone, or a
+Install or update Shannon from a local monorepo clone or a git URL.
 Git URL. Always sets ``SHANNON_SKIP_CORE=1`` so missing C++ toolchains never
 fail the install. Re-running the same command is the supported **update** path
 after ``git pull`` (or a newer checkout).
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -45,7 +46,40 @@ if hasattr(sys.stdout, "reconfigure"):
 
 # Default public monorepo (science package + docs live here).
 DEFAULT_GIT_URL = "git+https://github.com/LeBonhommePharma/Shannon.git"
-DEFAULT_PYPI_NAME = "shannon-entropy"
+
+# The distribution this repo builds is named shannon-entropy, and that name on
+# PyPI belongs to a different project: `shannon_entropy` 0.2.1, "Calculate the
+# Shannon Entropy for an image", uploaded in February 2015 from
+# github.com/micahwalter/shannon_entropy. So `pip install shannon-entropy`
+# does not fail — it succeeds and installs that, and `import shannon` then
+# raises ModuleNotFoundError. Installing from PyPI is refused until this
+# project owns a name there.
+PYPI_DIST_NAME = "shannon-entropy"
+PYPI_OTHER_PROJECT = (
+    "shannon_entropy 0.2.1 (image entropy, 2015, github.com/micahwalter/shannon_entropy)"
+)
+
+
+def _normalized(name: str) -> str:
+    """PEP 503 name normalization, which is how pip matches a project."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+class UnpublishedOnPyPI(ValueError):
+    """Raised for a source that would install a different project."""
+
+    def __init__(self, requested: str) -> None:
+        super().__init__(
+            f"{requested!r} would install {PYPI_OTHER_PROJECT} from PyPI, not "
+            f"this project. {PYPI_DIST_NAME!r} on PyPI is someone else's "
+            "package, and `import shannon` fails after installing it.\n"
+            "Install from the source instead:\n"
+            f"  {PIP_GIT_INSTALL}\n"
+            "  ./scripts/install_shannon.sh --path      (from a clone)"
+        )
+
+
+PIP_GIT_INSTALL = f'pip install "{DEFAULT_GIT_URL}"'
 
 # Fixed smoke: uniform 4-class distribution → H = 2 bits exactly.
 _SMOKE_PROBS = (0.25, 0.25, 0.25, 0.25)
@@ -70,12 +104,18 @@ def resolve_source(
 
     Modes
     -----
-    * ``pypi`` / ``release`` → install published ``shannon-entropy``
+    * ``pypi`` / ``release`` → refused: that name on PyPI is another project
     * ``path`` / ``local`` / ``editable`` / ``source`` → ``-e <repo_root>``
     * ``git`` / ``github`` / ``head`` → default GitHub ``git+https://…``
     * ``git+…`` / ``https://…`` / ``http://…`` → passed through to pip
     * existing directory with ``pyproject.toml`` → editable install of that path
-    * anything else → single pip requirement token (e.g. ``shannon-entropy==2.1.0``)
+    * anything else → single pip requirement token (e.g. ``numpy>=1.24``)
+
+    Raises
+    ------
+    UnpublishedOnPyPI
+        For ``pypi`` / ``release``, or for a requirement naming this
+        distribution, since that name on PyPI resolves to another project.
     """
     root = (repo_root or REPO_ROOT).resolve()
     raw = (source or "").strip()
@@ -84,7 +124,7 @@ def resolve_source(
 
     key = raw.lower()
     if key in ("pypi", "py", "release"):
-        return [DEFAULT_PYPI_NAME]
+        raise UnpublishedOnPyPI(raw)
     if key in ("path", "local", "editable", "source", "clone"):
         if not (root / "pyproject.toml").is_file():
             raise FileNotFoundError(
@@ -100,14 +140,22 @@ def resolve_source(
     if candidate.is_dir() and (candidate / "pyproject.toml").is_file():
         return ["-e", str(candidate.resolve())]
 
+    # `shannon-entropy`, `shannon_entropy==2.1.0` and friends all resolve to
+    # the other project on PyPI, so refuse the requirement rather than hand it
+    # to pip.
+    requirement_name = re.split(r"[<>=!~\[; ]", raw, maxsplit=1)[0]
+    if _normalized(requirement_name) == _normalized(PYPI_DIST_NAME):
+        raise UnpublishedOnPyPI(raw)
+
     return [raw]
 
 
 def source_kind(source: str) -> str:
-    """Coarse kind for diagnostics: pypi | path | git | requirement."""
-    args = resolve_source(source)
-    if args == [DEFAULT_PYPI_NAME]:
-        return "pypi"
+    """Coarse kind: unpublished | path | git | requirement."""
+    try:
+        args = resolve_source(source)
+    except UnpublishedOnPyPI:
+        return "unpublished"
     if len(args) == 2 and args[0] == "-e":
         return "path"
     if args and (args[0].startswith("git+") or "github.com" in args[0].lower()):
@@ -263,7 +311,7 @@ def install(
     use_venv: bool | None = None,
     venv_dir: Path | None = None,
 ) -> dict[str, object]:
-    """Install (or re-install / update) shannon-entropy from *source*.
+    """Install (or re-install / update) Shannon from *source*.
 
     ``update=True`` is documentation-only — behaviour is identical to install
     (idempotent re-run after git pull). Returns smoke result dict, or a
@@ -363,7 +411,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="shannon_installer",
         description=(
-            "Install or update shannon-entropy from PyPI, local clone path, or git URL. "
+            "Install or update Shannon from a local clone path or a git URL. "
             "Re-run after git pull to update."
         ),
     )
@@ -371,7 +419,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--source",
         default="path",
         help=(
-            "pypi | path | git | git+URL | local dir | pip requirement "
+            "path | git | git+URL | local dir | pip requirement "
             "(default: path = editable install of this monorepo)"
         ),
     )
@@ -436,7 +484,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.resolve_only:
         import json
 
-        pip_args = resolve_source(args.source, repo_root=args.repo_root)
+        try:
+            pip_args = resolve_source(args.source, repo_root=args.repo_root)
+        except UnpublishedOnPyPI as exc:
+            # A refused source is a usage error, not a crash: print the way out,
+            # not a traceback.
+            print(f"{_FAIL} {exc}", file=sys.stderr)
+            return 2
         print(
             json.dumps(
                 {

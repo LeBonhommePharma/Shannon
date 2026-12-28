@@ -4,7 +4,7 @@
 """
 Example: Real-time entropy collapse detection with OpenAI streaming API.
 
-Requires: pip install openai shannon-entropy
+Requires: pip install openai "git+https://github.com/LeBonhommePharma/Shannon.git"
 Set OPENAI_API_KEY in your environment.
 """
 

@@ -12,7 +12,7 @@ xAI is OpenAI-compatible — point the OpenAI SDK at api.x.ai:
 
     python examples/xai_streaming.py
 
-Requires: pip install openai shannon-entropy
+Requires: pip install openai "git+https://github.com/LeBonhommePharma/Shannon.git"
 
 Note: logprobs / top_logprobs are not supported on grok-4.20 and newer
 (xAI silently ignores them). Use a model that still returns top_logprobs

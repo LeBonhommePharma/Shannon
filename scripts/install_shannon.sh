@@ -6,7 +6,7 @@
 #   ./scripts/install_shannon.sh --path --update   # same action; documents update
 #
 # Other modes:
-#   ./scripts/install_shannon.sh                  # PyPI shannon-entropy
+#   ./scripts/install_shannon.sh                  # same as --path
 #   ./scripts/install_shannon.sh --git            # git+https://github.com/…/Shannon.git
 #   ./scripts/install_shannon.sh --source 'git+https://…'
 #   ./scripts/install_shannon.sh --path --venv    # create .venv-install first
@@ -18,7 +18,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SOURCE="pypi"
+SOURCE="path"
 USE_VENV=0
 SKIP_TESTS=0
 UPDATE=0
@@ -35,7 +35,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --pypi|--release)
-      SOURCE="pypi"
+      SOURCE="path"
       shift
       ;;
     --git|--github|--head)

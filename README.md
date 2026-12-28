@@ -21,7 +21,7 @@ This stack ships **two named products** (not one mixed binary):
 
 [![CI](https://github.com/LeBonhommePharma/Shannon/actions/workflows/ci.yml/badge.svg)](https://github.com/LeBonhommePharma/Shannon/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![PyPI](https://img.shields.io/badge/PyPI-shannon--entropy-blue.svg)](https://pypi.org/project/shannon-entropy/)
+[![Install](https://img.shields.io/badge/install-git%2Bhttps-blue.svg)](#install-matrix-secondary)
 [![C++26](https://img.shields.io/badge/C%2B%2B-26-blue.svg)](https://en.cppreference.com/w/cpp/26)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://python.org)
 [![macOS](https://img.shields.io/badge/macOS-13%2B-black.svg)](https://github.com/LeBonhommePharma/ShannonUI)
@@ -111,7 +111,7 @@ and is **not** installed or bootstrapped.
 ### B · Shannon CLI — Python library + headless tools (any OS)
 
 ```bash
-pip install shannon-entropy
+pip install "git+https://github.com/LeBonhommePharma/Shannon.git"
 # or from this clone (editable + tests):
 pip install -e ".[dev]"
 
@@ -313,8 +313,8 @@ cmake --build build -j && ctest --test-dir build --output-on-failure
 |------|---------|
 | **Shannon UI (macOS app)** | `./scripts/shannon app` (needs ShannonUI checkout) or cask `shannon-pill` |
 | **Shannon CLI (science clone)** | `./scripts/install_shannon.sh --path` or `python3 scripts/shannon_installer.py --source path` |
-| **Shannon CLI (PyPI)** | `pip install shannon-entropy` |
 | **Shannon CLI (Git HEAD)** | `pip install "git+https://github.com/LeBonhommePharma/Shannon.git"` |
+| **Shannon CLI (PyPI)** | not published. `shannon-entropy` on PyPI is a different project (image entropy, 2015), so installing it gives you that, not this. |
 | **Windows science** | `.\scripts\Install-Shannon.ps1 -Source path` |
 | **C++ prefix install** | `cmake --install build --prefix /usr/local` |
 

@@ -20,6 +20,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import warnings
 from functools import lru_cache
@@ -139,6 +140,30 @@ def _cxx_std_args() -> List[str]:
     return [f"-std=c++{std}", "-O3"]
 
 
+# The core calls std::format, whose floating-point support in Apple's libc++
+# needs macOS 13.3. Below that target the headers mark it unavailable.
+_MACOS_CORE_TARGET = "13.3"
+
+
+def _raise_macos_deployment_target() -> None:
+    """Build the core for macOS 13.3 when Python itself targets something older.
+
+    distutils compiles extensions for the macOS version Python was built for.
+    python.org builds, which ``actions/setup-python`` also installs, target
+    10.x, so bindings.cpp could not compile and every such install fell back
+    to pure Python. A target the caller sets explicitly is left alone.
+    """
+    if sys.platform != "darwin" or os.environ.get("MACOSX_DEPLOYMENT_TARGET"):
+        return
+
+    def version(text: str) -> Tuple[int, ...]:
+        return tuple(int(part) for part in text.split("."))
+
+    python_target = str(sysconfig.get_config_var("MACOSX_DEPLOYMENT_TARGET") or "0")
+    if version(python_target) < version(_MACOS_CORE_TARGET):
+        os.environ["MACOSX_DEPLOYMENT_TARGET"] = _MACOS_CORE_TARGET
+
+
 class optional_build_ext(_build_ext):
     """Build extensions, but never fail the whole install if compile breaks.
 
@@ -233,6 +258,8 @@ class optional_build_ext(_build_ext):
             ):
                 if not any(k == macro[0] for k, _ in define_macros):
                     define_macros.append(macro)
+
+        _raise_macos_deployment_target()
 
         ext.sources = list(_CORE_SOURCES)
         ext.include_dirs = [

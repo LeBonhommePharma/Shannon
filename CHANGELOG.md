@@ -13,6 +13,11 @@ All notable changes to Shannon are documented in this file.
   fallback piped into `tee`; a benchmark that crashes now fails the job. The
   sensitivity benchmark also reports whether the detector fired on any token,
   since `is_collapsed` describes only the latest one.
+- **C++ core builds on macOS with python.org Pythons** — those builds target
+  macOS 10.x, where Apple's libc++ marks the `std::format` the core uses as
+  unavailable, so `shannon._core` failed to compile and installs fell back to
+  pure Python without failing. The core is now built for macOS 13.3. CI's Linux
+  and macOS lanes assert that the core is present instead of skipping its tests.
 
 ### Changed
 

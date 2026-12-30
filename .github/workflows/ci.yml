@@ -152,9 +152,14 @@ jobs:
 
       - name: Import + entropy smoke
         shell: bash
+        env:
+          # setup.py never fails an install over the core, so a lane that is
+          # meant to have it must check, or its C++ tests all skip in silence.
+          EXPECT_CORE: ${{ runner.os != 'Windows' }}
         run: |
           set -euo pipefail
           python - <<'PY'
+          import os
           import numpy as np
           import shannon
           from shannon import ShannonCollapseDetector, shannon_entropy_from_probs
@@ -162,6 +167,7 @@ jobs:
           h = shannon_entropy_from_probs(np.array([0.25, 0.25, 0.25, 0.25], dtype=float))
           assert abs(h - 2.0) < 1e-9, h
           ShannonCollapseDetector()
+          assert shannon._HAS_CORE == (os.environ["EXPECT_CORE"] == "true"), shannon._HAS_CORE
           print("ok", shannon.__version__, "H=", h, "core=", shannon._HAS_CORE)
           PY
           python -m shannon.cli --help >/dev/null

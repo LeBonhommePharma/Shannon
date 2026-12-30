@@ -93,7 +93,8 @@ manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
 
 [tool.cibuildwheel.macos]
-environment = { MACOSX_DEPLOYMENT_TARGET = "12.0" }
+# std::format in the C++ core needs macOS 13.3; see _MACOS_CORE_TARGET in setup.py.
+environment = { MACOSX_DEPLOYMENT_TARGET = "13.3" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python", "tests"]

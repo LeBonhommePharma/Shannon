@@ -270,6 +270,10 @@ PYBIND11_MODULE(_core, m) {
         .def("nonzero_count", &shannon::ShannonEnergyMatrix::nonzero_count)
         .def("source", &shannon::ShannonEnergyMatrix::source,
              "Source of matrix data: 'soft_contact' or 'closed_form'")
+        .def("soft_contact", &shannon::ShannonEnergyMatrix::soft_contact,
+             py::return_value_policy::reference_internal,
+             "Underlying SoftContactMatrix (batch_lookup, row_dot); all zeros "
+             "unless source() is 'soft_contact'")
         .def("score_poses_two_stage",
             [](const shannon::ShannonEnergyMatrix& self,
                py::array_t<uint8_t> types_i, py::array_t<uint8_t> types_j,

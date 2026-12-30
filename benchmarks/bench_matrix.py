@@ -185,9 +185,8 @@ def main():
         print("C++ module not available — benchmarks will be skipped", file=sys.stderr)
         if args.json:
             json.dump({"error": "C++ module not available"}, sys.stdout, indent=2)
-        else:
-            sys.exit(1)
-        return
+        # Nothing was measured, so this is a failure in both output modes.
+        sys.exit(1)
 
     print(file=sys.stderr)
     print("--- Matrix Operations ---", file=sys.stderr)

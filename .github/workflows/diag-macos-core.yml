@@ -1,0 +1,29 @@
+name: diag macos core
+on:
+  push:
+    branches: [diag/macos-core]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: clang++ --version; sw_vers; sysctl -n machdep.cpu.brand_string
+      - run: python -m pip install "pybind11>=2.13" setuptools wheel numpy
+      - name: compile each core source the way setup.py does
+        run: |
+          set +e
+          INC="-Isrc $(python -m pybind11 --includes)"
+          for arch in "-arch arm64" "-arch x86_64"; do
+            for f in src/bindings.cpp src/shannon.cpp src/energy_matrix.cpp src/fast_optics.cpp src/shannon/*.cpp src/contact/soft_contact_matrix.cpp; do
+              clang++ $arch $INC -DNDEBUG -O3 -std=c++26 -c $f -o /tmp/o.o > /tmp/err.txt 2>&1
+              rc=$?
+              echo "RC=$rc $arch $f"
+              [ $rc -ne 0 ] && grep -m6 -A3 "error:" /tmp/err.txt
+            done
+          done
+          true
+      - name: build in place
+        run: python setup.py build_ext --inplace 2>&1 | grep -v "^clang++" | tail -80

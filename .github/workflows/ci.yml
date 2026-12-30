@@ -358,15 +358,17 @@ jobs:
           CMAKE_ARGS: -DCMAKE_CXX_COMPILER=g++-14
 
       - name: Run matrix benchmark
-        run: python benchmarks/bench_matrix.py --json > bench_matrix.json 2>&1 || python benchmarks/bench_matrix.py 2>&1 | tee bench_matrix.txt
+        # stdout is the JSON result, stderr is the readable table in this log.
+        # A benchmark that crashes must fail the job: no `||` fallback, and no
+        # pipe whose exit status would replace the script's own.
+        run: python benchmarks/bench_matrix.py --json > bench_matrix.json
 
       - name: Run sensitivity benchmark
-        run: python benchmarks/bench_sensitivity.py --json > bench_sensitivity.json 2>&1 || python benchmarks/bench_sensitivity.py 2>&1 | tee bench_sensitivity.txt
+        run: python benchmarks/bench_sensitivity.py --json > bench_sensitivity.json
 
       - name: Upload benchmark results
         uses: actions/upload-artifact@v6
         with:
           name: benchmark-results
-          path: |
-            bench_*.json
-            bench_*.txt
+          path: bench_*.json
+          if-no-files-found: error

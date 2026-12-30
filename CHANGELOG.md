@@ -4,6 +4,16 @@ All notable changes to Shannon are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Benchmark scripts run again** — `bench_matrix.py` called
+  `ShannonEnergyMatrix.soft_contact()`, which the C++ class has but the Python
+  binding never exposed; it is bound now. `bench_sensitivity.py` imported names
+  that the package merge had renamed. The CI job hid both crashes behind a `||`
+  fallback piped into `tee`; a benchmark that crashes now fails the job. The
+  sensitivity benchmark also reports whether the detector fired on any token,
+  since `is_collapsed` describes only the latest one.
+
 ### Changed
 
 - **v1/v2 CollapseDetector naming (ENH-041)** — `shannon::CollapseDetector` is

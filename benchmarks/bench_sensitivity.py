@@ -23,8 +23,7 @@ import numpy as np
 
 import shannon
 from shannon._numba_fallback import (
-    _shannon_entropy_numpy,
-    _shannon_entropy_from_logits_numpy,
+    _numpy_from_logits,
     get_fallback_backend,
 )
 
@@ -55,31 +54,46 @@ def bench_entropy_throughput(
     return results
 
 
-def bench_collapse_sensitivity() -> dict:
-    """Test collapse detection on synthetic patterns."""
+def bench_collapse_sensitivity(n_trials: int = 1000) -> dict:
+    """Test collapse detection on synthetic patterns.
+
+    Two readings of the same trials, because they answer different questions:
+
+    * last token (``sensitivity``, ``fpr``): is the detector flagged on the
+      final token? ``is_collapsed`` describes the most recent token only, and
+      by the end of phase 2 the 8-token window holds nothing but collapsed
+      tokens, so there is no drop left to flag.
+    * any token (``any_token``): did the detector fire at all in the phase?
+    """
     print("\n=== Collapse Detection Sensitivity ===\n", file=sys.stderr)
 
     np.random.seed(42)
-    n_trials = 1000
     tp = fp = tn = fn_count = 0
+    fired_before_onset = fired_after_onset = fired_without_collapse = 0
 
     for _ in range(n_trials):
         detector = shannon.ShannonCollapseDetector(window_size=8, collapse_threshold=-3.2)
 
         # Phase 1: Normal generation (uniform-ish logits)
+        fired = False
         for _ in range(20):
             logits = np.random.randn(32000) * 2.0
             detector.add_logits(logits)
+            fired = fired or detector.is_collapsed
 
         was_collapsed_before = detector.is_collapsed
+        fired_before_onset += fired
 
         # Phase 2: Collapse (one token dominates increasingly)
+        fired = False
         for i in range(10):
             logits = np.random.randn(32000) * 0.1
             logits[0] = float(i * 10)  # Increasingly dominant
             detector.add_logits(logits)
+            fired = fired or detector.is_collapsed
 
         is_collapsed_after = detector.is_collapsed
+        fired_after_onset += fired
 
         if is_collapsed_after and not was_collapsed_before:
             tp += 1
@@ -91,9 +105,12 @@ def bench_collapse_sensitivity() -> dict:
     # No-collapse trials
     for _ in range(n_trials):
         detector = shannon.ShannonCollapseDetector(window_size=8, collapse_threshold=-3.2)
+        fired = False
         for _ in range(30):
             logits = np.random.randn(32000) * 2.0
             detector.add_logits(logits)
+            fired = fired or detector.is_collapsed
+        fired_without_collapse += fired
         if detector.is_collapsed:
             fp += 1
         else:
@@ -104,6 +121,11 @@ def bench_collapse_sensitivity() -> dict:
     fpr = fp / (fp + tn) if (fp + tn) > 0 else 0
 
     print(f"Trials: {n_trials} collapse + {n_trials} no-collapse", file=sys.stderr)
+    print("Any token (did it fire during the phase?)", file=sys.stderr)
+    print(f"  Fired after onset:      {fired_after_onset}/{n_trials}", file=sys.stderr)
+    print(f"  Fired before onset:     {fired_before_onset}/{n_trials}", file=sys.stderr)
+    print(f"  Fired with no collapse: {fired_without_collapse}/{n_trials}", file=sys.stderr)
+    print("Last token (is it still flagged at the end?)", file=sys.stderr)
     print(f"TP={tp}  FP={fp}  TN={tn}  FN={fn_count}", file=sys.stderr)
     print(f"Sensitivity: {sensitivity:.1%}", file=sys.stderr)
     print(f"Specificity: {specificity:.1%}", file=sys.stderr)
@@ -115,6 +137,13 @@ def bench_collapse_sensitivity() -> dict:
         "sensitivity": sensitivity,
         "specificity": specificity,
         "fpr": fpr,
+        "any_token": {
+            "fired_after_onset": fired_after_onset,
+            "fired_before_onset": fired_before_onset,
+            "fired_without_collapse": fired_without_collapse,
+            "sensitivity": fired_after_onset / n_trials,
+            "fpr": fired_without_collapse / n_trials,
+        },
     }
 
 
@@ -135,7 +164,7 @@ def main() -> None:
     # NumPy baseline
     print("=== NumPy Baseline ===", file=sys.stderr)
     numpy_results = bench_entropy_throughput(
-        _shannon_entropy_from_logits_numpy,
+        _numpy_from_logits,
         vocab_sizes,
         n_iters=100,
         label="numpy",
@@ -144,10 +173,10 @@ def main() -> None:
 
     # Numba (if available)
     if get_fallback_backend() == "numba":
-        from shannon._numba_fallback import _shannon_entropy_from_logits_numba
+        from shannon._numba_fallback import _numba_from_logits_numba
         print("\n=== Numba ===", file=sys.stderr)
         numba_results = bench_entropy_throughput(
-            _shannon_entropy_from_logits_numba,
+            _numba_from_logits_numba,
             vocab_sizes,
             n_iters=100,
             label="numba",
